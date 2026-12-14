@@ -66,6 +66,9 @@ export const config = {
     // Delete mail from the IMAP server once the running server has retrieved it
     // (default false). The CLI import never deletes.
     deleteMode: envBool('DELETE_MODE', false),
+    // Without DELETE_MODE: how far back the server fetches on connect, on a
+    // forced pull and on its first poll of Sent/Junk (default 24 hours)
+    lookbackHours: envInt('IMAP_LOOKBACK_HOURS', 24),
   },
   defaultSender: {
     name: envStrOptional('DEFAULT_SENDER_NAME'),

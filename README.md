@@ -154,6 +154,9 @@ IMAP_SECURE=true
 # Delete mail from the IMAP server once the running server has retrieved it
 # (irreversible; pnpm mail:import never deletes)
 DELETE_MODE=false
+# Without DELETE_MODE: how many hours back to fetch on connect, on a forced
+# pull (Sync button) and on the first check of Sent/Junk
+IMAP_LOOKBACK_HOURS=24
 
 # Your identity (auto-created on first import)
 DEFAULT_SENDER_NAME=Your Name

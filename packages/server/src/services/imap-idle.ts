@@ -27,6 +27,13 @@ const OTHER_FOLDERS_POLL_INTERVAL = 15 * 60 * 1000 // 15 minutes
 // Folders to poll (non-INBOX)
 const POLL_FOLDERS = ['Sent', 'Sent Items', 'Sent Mail', '[Gmail]/Sent Mail', 'Junk']
 
+/**
+ * Start of the window fetched when not in DELETE_MODE
+ */
+function lookbackStart(): Date {
+  return new Date(Date.now() - config.imap.lookbackHours * 60 * 60 * 1000)
+}
+
 export interface PullResult {
   imported: number
   skipped: number
@@ -74,6 +81,8 @@ class ImapIdleService {
     console.log(`[ImapIdle] - Other folders poll interval: ${OTHER_FOLDERS_POLL_INTERVAL / 1000}s`)
     if (config.imap.deleteMode) {
       console.log('[ImapIdle] - DELETE_MODE on: mail is deleted from the IMAP server once retrieved')
+    } else {
+      console.log(`[ImapIdle] - Lookback: ${config.imap.lookbackHours}h`)
     }
 
     // Start the main IDLE loop
@@ -200,11 +209,11 @@ class ImapIdleService {
 
   /**
    * Initial INBOX fetch on connect: everything in DELETE_MODE (the mailbox
-   * only holds mail not yet retrieved), otherwise the last 24 hours.
+   * only holds mail not yet retrieved), otherwise the last IMAP_LOOKBACK_HOURS.
    */
   private async fetchRecentEmails(): Promise<PullResult> {
     if (config.imap.deleteMode) return this.fetchInbox('1:*', 'Initial fetch')
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const since = lookbackStart()
     return this.fetchInbox({ since }, 'Initial fetch')
   }
 
@@ -271,7 +280,7 @@ class ImapIdleService {
 
   /**
    * Pull mail now, on request: re-fetch INBOX (everything in DELETE_MODE,
-   * otherwise the last 24 hours, catching anything an EXISTS notification
+   * otherwise the last IMAP_LOOKBACK_HOURS, catching anything an EXISTS notification
    * missed) and poll the other folders. Duplicates are skipped on import.
    */
   async forcePull(): Promise<PullResult> {
@@ -408,7 +417,7 @@ class ImapIdleService {
 
       for (const folder of foldersToSync) {
         try {
-          const lastPoll = this.lastPollTime[folder] || new Date(Date.now() - 24 * 60 * 60 * 1000)
+          const lastPoll = this.lastPollTime[folder] || lookbackStart()
           const startedAt = new Date()
 
           const mailbox = await pollClient.mailboxOpen(folder)
