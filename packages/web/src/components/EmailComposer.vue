@@ -75,7 +75,8 @@ const threading = props.existingDraft
   ? {
       threadId: props.existingDraft.threadId,
       inReplyTo: props.existingDraft.inReplyTo,
-      references: props.existingDraft.references,
+      // Copied: the prop is reactive, and IndexedDB can't store a Vue proxy
+      references: [...props.existingDraft.references],
       forwardedMessageId: props.existingDraft.forwardedMessageId,
     }
   : {
