@@ -101,6 +101,53 @@ export async function importCards(addressBookId: number, file: File): Promise<Im
   return data
 }
 
+export interface CalendarInfo {
+  id: number
+  name: string
+  color: string | null
+  path: string
+  events: number
+  isSystem: boolean
+}
+
+export interface CalendarsResponse {
+  path: string
+  username: string
+  separatePassword: boolean
+  calendars: CalendarInfo[]
+}
+
+/**
+ * GET /api/calendars - the calendars served over CalDAV
+ */
+export async function getCalendars(): Promise<CalendarsResponse> {
+  const res = await fetch('/api/calendars')
+  if (!res.ok) throw new Error('Failed to fetch calendars')
+  return res.json()
+}
+
+export interface ImportEventsResult {
+  total: number
+  added: number
+  updated: number
+  unchanged: number
+  skipped: number
+}
+
+/**
+ * POST /api/calendars/:id/import - add the events in a .ics file
+ */
+export async function importEvents(calendarId: number, file: File): Promise<ImportEventsResult> {
+  const res = await fetch(`/api/calendars/${calendarId}/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/calendar' },
+    body: file,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Import failed')
+  return data
+}
+
 /**
  * Search contacts held on this device
  */

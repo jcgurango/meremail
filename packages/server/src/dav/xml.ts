@@ -2,9 +2,12 @@ import { DOMParser } from '@xmldom/xmldom'
 
 export const DAV = 'DAV:'
 export const CARD = 'urn:ietf:params:xml:ns:carddav'
+export const CAL = 'urn:ietf:params:xml:ns:caldav'
 export const CS = 'http://calendarserver.org/ns/'
+/** Apple's calendar extensions (colour, order), which every client uses */
+export const APPLE = 'http://apple.com/ns/ical/'
 
-const PREFIXES: Record<string, string> = { [DAV]: 'd', [CARD]: 'card', [CS]: 'cs' }
+const PREFIXES: Record<string, string> = { [DAV]: 'd', [CARD]: 'card', [CAL]: 'cal', [CS]: 'cs', [APPLE]: 'ical' }
 
 /** Attributes for the root element of every response */
 export const XMLNS = Object.entries(PREFIXES).map(([ns, prefix]) => `xmlns:${prefix}="${ns}"`).join(' ')

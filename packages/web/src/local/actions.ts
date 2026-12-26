@@ -164,6 +164,17 @@ async function applyLocal(action: PendingAction): Promise<string[]> {
       return [draftAttachmentKey(action.payload.attachmentId)]
     }
 
+    case 'invite.respond': {
+      const email = await db.emails.get(action.payload.emailId)
+      const uid = email?.invite?.uid
+      if (!email || !uid) return []
+      // Every email in the thread about the same event shows the answer
+      await db.emails.where('threadId').equals(email.threadId)
+        .filter(e => e.invite?.uid === uid && e.invite.method === 'REQUEST' && !!e.invite.attendee)
+        .modify(e => { e.invite = { ...e.invite!, partstat: action.payload.partstat } })
+      return []
+    }
+
     case 'draft.send': {
       const existing = await db.drafts.get(action.payload.draft.id)
       // The draft stays, marked as sending, until the server replaces it with the real email
@@ -334,5 +345,7 @@ export async function describeAction(action: LocalAction): Promise<string> {
       return `Upload "${action.payload.filename}"`
     case 'draft.removeAttachment':
       return 'Remove an attachment'
+    case 'invite.respond':
+      return 'Answer an invitation'
   }
 }

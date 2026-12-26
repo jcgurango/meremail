@@ -26,6 +26,11 @@ export interface SendableEmail {
     contentType?: string
     cid?: string
   }[]
+  /** A calendar scheduling message (iTIP), sent as a text/calendar alternative */
+  icalEvent?: {
+    method: string
+    content: string
+  }
 }
 
 let transporter: Transporter | null = null
@@ -92,6 +97,7 @@ export async function sendEmail(email: SendableEmail): Promise<{ messageId: stri
     html: email.html,
     inReplyTo: email.inReplyTo,
     references: email.references?.join(' '),
+    icalEvent: email.icalEvent,
     attachments: email.attachments?.map(att => ({
       filename: att.filename,
       path: att.path,

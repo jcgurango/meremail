@@ -236,14 +236,14 @@ function saveAttachment(emailId: number, attachment: EmailAttachment): void {
  * This function is source-agnostic - it doesn't know if the email
  * came from IMAP, mbox, EML files, or any other source.
  */
-export async function importEmail(email: ImportableEmail): Promise<{ imported: boolean; reason?: string }> {
+export async function importEmail(email: ImportableEmail): Promise<{ imported: boolean; reason?: string; emailId?: number }> {
   // One transaction per email, so a sync client never sees it half-written
   return importEmailTransaction(email)
 }
 
 const importEmailTransaction = sqlite.transaction(importEmailSync)
 
-function importEmailSync(email: ImportableEmail): { imported: boolean; reason?: string } {
+function importEmailSync(email: ImportableEmail): { imported: boolean; reason?: string; emailId?: number } {
   const { messageId, subject, inReplyTo, references } = email
 
   // Skip if already imported
@@ -411,5 +411,5 @@ function importEmailSync(email: ImportableEmail): { imported: boolean; reason?: 
     }
   }
 
-  return { imported: true }
+  return { imported: true, emailId }
 }

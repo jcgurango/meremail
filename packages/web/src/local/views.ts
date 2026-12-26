@@ -1,4 +1,4 @@
-import type { SyncParticipant } from '@meremail/shared/sync-types'
+import type { SyncParticipant, EmailInvite } from '@meremail/shared/sync-types'
 import type { LocalEmail } from './db'
 import { renderEmailContent } from './render'
 
@@ -27,6 +27,8 @@ export interface EmailView {
   inReplyTo: string | null
   queuedAt: number | null
   lastSendError: string | null
+  /** The calendar invitation, reply or cancellation the email carries */
+  invite: EmailInvite | null
 }
 
 export function toEmailView(email: LocalEmail, imageProxyUrl: string): EmailView {
@@ -50,5 +52,7 @@ export function toEmailView(email: LocalEmail, imageProxyUrl: string): EmailView
     inReplyTo: email.inReplyTo,
     queuedAt: email.queuedAt,
     lastSendError: email.lastSendError,
+    // Mail stored before invitations were synced has no such field
+    invite: email.invite ?? null,
   }
 }

@@ -61,6 +61,7 @@ export function makeEmail(threadId: number, overrides: Partial<SyncEmail> = {}):
     sender: ALICE,
     recipients: [ME],
     attachments: [],
+    invite: null,
     ...overrides,
   }
 }

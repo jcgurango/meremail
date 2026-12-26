@@ -86,6 +86,24 @@ More address books can be created, renamed and deleted from the app you sync wit
 
 Use HTTPS: CardDAV sends the password with every request. Set `DAV_PASSWORD` to give devices a password of their own instead of your web login.
 
+### Calendar (CalDAV)
+
+The same server address also serves your calendars over CalDAV, so a CalDAV app (DAVx5 with any Android calendar, Thunderbird) keeps your events on MereMail. There is one calendar to start with, called Calendar; more can be created from the app you sync with. Use your main email address as the account name in the app, so it knows which attendee is you.
+
+Because MereMail is also where your mail lives, invitations take care of themselves:
+
+- **Invitations you receive** are added to Calendar as unanswered when the email arrives. Answer with **Accept**, **Maybe** or **Decline** on the email, or in your calendar app; either way the organiser is told by email and both places show your answer. Updates and cancellations from the organiser are applied when they arrive. Invitations in Junk or Trash stay out of the calendar unless you answer them.
+- **Events you organise**: add guests to an event in your calendar app and MereMail emails them the invitation, from the address you are the organiser as. Change the time or place and they get an update; remove a guest or delete the event and they get a cancellation. Their answers arrive by mail and show up on the event.
+
+A few rules keep this from surprising anyone:
+
+- Nothing is sent about events that are already over.
+- Deleting an event you were invited to declines it.
+- Changes are only taken from an event's organiser, and answers only from the guest they are about.
+- Invitation mail is sent in the background (retried like other mail) and does not appear in your Sent folder.
+
+The **Calendar** page has **Import .ics** for bringing events over from another calendar. Importing never emails anyone, and importing the same file again updates the events it added. There is no calendar view in the web app yet.
+
 ### Privacy Features
 
 - External images proxied by default to prevent tracking
@@ -353,7 +371,7 @@ packages/
 │   └── src/
 │       ├── routes/       # API endpoints
 │       ├── sync/         # Change feed and action handlers for clients
-│       ├── dav/          # CardDAV server
+│       ├── dav/          # CardDAV and CalDAV server, calendar scheduling
 │       ├── utils/        # Server utilities
 │       ├── cli/          # CLI commands
 │       └── index.ts      # Server entry point
@@ -375,6 +393,7 @@ packages/
 - **Drafts** are unsent messages, kept apart from emails and identified by a client-generated ID
 - **Contacts** are the email addresses mail knows about, one row each
 - **Cards** are vCards saved over CardDAV, grouped into address books. A card claims the contacts whose addresses it lists; contacts no card has claimed are served as the "Email Contacts" address book
+- **Calendar objects** are iCalendar events saved over CalDAV or taken from invitation emails. Invitations, answers and cancellations are exchanged with other people by email, through an outbox the send queue empties
 - **Rules** filter incoming emails with conditions and actions (first match wins)
 - **Trash** holds deleted items for 30 days before permanent deletion
 - **Sync** is a change feed: every change on the server gets the next number in a global sequence, and a client asks for everything after the last number it saw. Deletions leave tombstones. Triggers maintain all of this, so no code path can forget

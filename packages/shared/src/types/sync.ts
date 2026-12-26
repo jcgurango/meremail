@@ -60,6 +60,30 @@ export interface SyncThread {
   latestAt: number | null
 }
 
+export type InvitePartstat = 'NEEDS-ACTION' | 'ACCEPTED' | 'TENTATIVE' | 'DECLINED'
+
+/** What an email says about a calendar event (iTIP carried by mail) */
+export interface EmailInvite {
+  /** The event's UID */
+  uid: string
+  /** REQUEST: an invitation or update. CANCEL: the organiser called it off. REPLY: an attendee answered. */
+  method: 'REQUEST' | 'CANCEL' | 'REPLY'
+  summary: string | null
+  location: string | null
+  /** Start and end of the (first) occurrence, in milliseconds, time zones resolved */
+  start: number | null
+  end: number | null
+  allDay: boolean
+  recurring: boolean
+  organizer: { name: string | null; email: string } | null
+  /** REQUEST: which of the user's addresses was invited; null if none, so there is nothing to answer */
+  attendee: string | null
+  /** REQUEST: the user's answer so far. Follows the calendar, wherever the answer was given. */
+  partstat: InvitePartstat | null
+  /** REPLY: who answered, and what */
+  reply: { name: string | null; email: string; partstat: string } | null
+}
+
 export interface SyncEmail {
   id: number
   threadId: number
@@ -85,6 +109,7 @@ export interface SyncEmail {
   sender: SyncParticipant | null
   recipients: SyncParticipant[]
   attachments: SyncAttachment[]
+  invite: EmailInvite | null
 }
 
 /** Read-state change for an email whose content the client already has */
@@ -220,6 +245,8 @@ export interface SyncActionPayloads {
   'draft.delete': { draftId: string }
   'draft.removeAttachment': { draftId: string; attachmentId: string }
   'draft.send': { draft: SyncDraftInput; messageId: string }
+  /** Answer the invitation an email carries */
+  'invite.respond': { emailId: number; partstat: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED' }
 }
 
 export type SyncActionType = keyof SyncActionPayloads

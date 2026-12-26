@@ -264,6 +264,34 @@ describe('actions', () => {
     expect((await db.emails.get(emailId))!.readAt).toBeTypeOf('number')
   })
 
+  it('answers an invitation on every email about the event, and survives older server data', async () => {
+    const invite = {
+      uid: 'event-1', method: 'REQUEST' as const, summary: 'Lunch', location: null, start: 0, end: 0, allDay: false,
+      recurring: false, organizer: null, attendee: 'me@example.com', partstat: 'NEEDS-ACTION' as const, reply: null,
+    }
+    const emails = [
+      makeEmail(1, { id: 901, invite }),
+      makeEmail(1, { id: 902, invite }),
+      makeEmail(1, { id: 903, invite: { ...invite, uid: 'another-event' } }),
+      makeEmail(1, { id: 904 }),
+    ]
+    await storeThreads([makeThread(1)], emails, { touch: false })
+
+    server.offline = true
+    await enqueue({ type: 'invite.respond', payload: { emailId: 901, partstat: 'ACCEPTED' } })
+    const answers = async () => (await db.emails.bulkGet([901, 902, 903, 904])).map(e => e!.invite?.partstat ?? null)
+    expect(await answers()).toEqual(['ACCEPTED', 'ACCEPTED', 'NEEDS-ACTION', null])
+
+    await storeThreads([makeThread(1)], emails, { touch: false })
+    await reapplyPending()
+    expect(await answers()).toEqual(['ACCEPTED', 'ACCEPTED', 'NEEDS-ACTION', null])
+
+    // Answering an email that is gone, or has no invitation, does nothing
+    await enqueue({ type: 'invite.respond', payload: { emailId: 904, partstat: 'DECLINED' } })
+    await enqueue({ type: 'invite.respond', payload: { emailId: 99999, partstat: 'DECLINED' } })
+    expect(await answers()).toEqual(['ACCEPTED', 'ACCEPTED', 'NEEDS-ACTION', null])
+  })
+
   it('is not undone when older server data arrives before it has been sent', async () => {
     server.offline = true
     await enqueue({ type: 'thread.setAside', payload: { threadId: 1, value: true } })

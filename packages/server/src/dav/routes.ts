@@ -1,41 +1,41 @@
 /**
- * CardDAV server (RFC 6352), mounted at /dav.
+ * The DAV server, mounted at /dav: CardDAV (RFC 6352) for contacts and
+ * CalDAV (RFC 4791, with RFC 6638 scheduling) for calendars.
  *
  *   /dav/                              where discovery starts
  *   /dav/principal/                    the (single) user
  *   /dav/addressbooks/                 address book home
- *   /dav/addressbooks/<slug>/          an address book
- *   /dav/addressbooks/<slug>/<name>    a card
+ *   /dav/addressbooks/<slug>/<name>    an address book and its cards
+ *   /dav/calendars/                    calendar home
+ *   /dav/calendars/<slug>/<name>       a calendar and its events
  *
- * Storage and the link to mail contacts are in ./store.
+ * This file is the WebDAV both share. What is particular to each kind of
+ * collection is in ./carddav and ./caldav, behind the interfaces in ./collection.
  */
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { createHash, timingSafeEqual } from 'crypto'
-import {
-  DAV, CARD, CS, XMLNS,
-  parseXml, is, elements, children, child, qname, esc, tag, key,
-} from './xml'
+import { DAV, CARD, CAL, CS, XMLNS, parseXml, is, elements, children, child, qname, esc, tag, key } from './xml'
 import type { XmlElement, QName } from './xml'
-import {
-  listBooks, getBook, isFixedBook, createBook, updateBook, deleteBook, collectionTag,
-  listMembers, getMember, putCard, deleteMember, syncChanges, currentToken, CardError,
-} from './store'
-import type { AddressBook, Member } from './store'
-import { parseVCard, unescapeText, selectProperties } from './vcard'
-import type { VCardProperty } from './vcard'
+import { currentToken } from './store'
+import type { Member } from './store'
+import { DavFailure } from './collection'
+import type { DavCollection, DavHome, PropEntry, PropChange } from './collection'
+import { addressBookHome } from './carddav'
+import { calendarHome, SCHEDULE_INBOX, SCHEDULE_OUTBOX } from './caldav'
+import { identities } from './scheduling'
 
 const ROOT = '/dav/'
 const PRINCIPAL = '/dav/principal/'
-const HOME = '/dav/addressbooks/'
+const HOMES: Record<string, DavHome> = { addressbooks: addressBookHome, calendars: calendarHome }
 
-const MAX_CARD_BYTES = 10 * 1024 * 1024
 const MAX_XML_BYTES = 1024 * 1024
 const SYNC_TOKEN_PREFIX = 'urn:meremail:sync:'
 
 const DAV_HEADERS = {
-  DAV: '1, 3, addressbook, extended-mkcol',
-  Allow: 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, REPORT, MKCOL',
+  // calendar-auto-schedule: the server sends invitations and replies itself, so clients must not
+  DAV: '1, 3, addressbook, calendar-access, calendar-auto-schedule, extended-mkcol',
+  Allow: 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, REPORT, MKCOL, MKCALENDAR',
 }
 
 // ---------------------------------------------------------------------------
@@ -76,9 +76,10 @@ function checkAuth(header: string | undefined): 'ok' | 'missing' | 'wrong' {
 // ---------------------------------------------------------------------------
 
 type Target =
-  | { kind: 'root' | 'principal' | 'home' }
-  | { kind: 'book'; slug: string; book: AddressBook | null }
-  | { kind: 'card'; slug: string; book: AddressBook | null; resource: string }
+  | { kind: 'root' | 'principal' }
+  | { kind: 'home'; home: DavHome }
+  | { kind: 'collection'; home: DavHome; slug: string; collection: DavCollection | null }
+  | { kind: 'member'; home: DavHome; collection: DavCollection | null; resource: string }
 
 function resolve(pathname: string): Target | null {
   if (pathname !== '/dav' && !pathname.startsWith('/dav/')) return null
@@ -91,21 +92,18 @@ function resolve(pathname: string): Target | null {
 
   if (segments.length === 0) return { kind: 'root' }
   if (segments[0] === 'principal' && segments.length === 1) return { kind: 'principal' }
-  if (segments[0] !== 'addressbooks' || segments.length > 3) return null
-  if (segments.length === 1) return { kind: 'home' }
+  const home = HOMES[segments[0]!]
+  if (!home || segments.length > 3) return null
+  if (segments.length === 1) return { kind: 'home', home }
 
   const slug = segments[1]!
-  const book = getBook(slug)
-  if (segments.length === 2) return { kind: 'book', slug, book }
-  return { kind: 'card', slug, book, resource: segments[2]! }
+  const collection = home.find(slug)
+  if (segments.length === 2) return { kind: 'collection', home, slug, collection }
+  return { kind: 'member', home, collection, resource: segments[2]! }
 }
 
-function bookHref(book: AddressBook): string {
-  return `${HOME}${encodeURIComponent(book.slug)}/`
-}
-
-function cardHref(book: AddressBook, resource: string): string {
-  return bookHref(book) + encodeURIComponent(resource)
+function memberHref(collection: DavCollection, resource: string): string {
+  return collection.href + encodeURIComponent(resource)
 }
 
 // ---------------------------------------------------------------------------
@@ -152,10 +150,7 @@ function props(entries: [QName, string][]): PropMap {
 const PRIVILEGES = ['read', 'write', 'write-properties', 'write-content', 'bind', 'unbind']
   .map(p => `<d:privilege><d:${p}/></d:privilege>`).join('')
 
-const REPORTS = [q(CARD, 'addressbook-multiget'), q(CARD, 'addressbook-query'), q(DAV, 'sync-collection')]
-  .map(report => `<d:supported-report><d:report>${tag(report)}</d:report></d:supported-report>`).join('')
-
-function commonProps(): [QName, string][] {
+function commonProps(): PropEntry[] {
   return [
     [q(DAV, 'current-user-principal'), href(PRINCIPAL)],
     [q(DAV, 'owner'), href(PRINCIPAL)],
@@ -172,58 +167,56 @@ function rootProps(): PropMap {
 }
 
 function principalProps(): PropMap {
+  // The default identity first: clients take the first address as the user's own
+  const addresses = identities().map(identity => href(`mailto:${identity.email}`)).join('')
   return props([
     [q(DAV, 'resourcetype'), '<d:collection/><d:principal/>'],
     [q(DAV, 'displayname'), esc(getCredentials().username)],
     [q(DAV, 'principal-URL'), href(PRINCIPAL)],
-    [q(CARD, 'addressbook-home-set'), href(HOME)],
+    [q(CARD, 'addressbook-home-set'), href(addressBookHome.href)],
+    [q(CAL, 'calendar-home-set'), href(calendarHome.href)],
+    [q(CAL, 'calendar-user-address-set'), addresses],
+    [q(CAL, 'schedule-inbox-URL'), href(SCHEDULE_INBOX)],
+    [q(CAL, 'schedule-outbox-URL'), href(SCHEDULE_OUTBOX)],
+    [q(CS, 'email-address-set'), identities().map(identity => `<cs:email-address>${esc(identity.email)}</cs:email-address>`).join('')],
     ...commonProps(),
   ])
 }
 
-function homeProps(): PropMap {
+function homeProps(home: DavHome): PropMap {
   return props([
     [q(DAV, 'resourcetype'), '<d:collection/>'],
-    [q(DAV, 'displayname'), 'Address Books'],
+    [q(DAV, 'displayname'), home.displayName],
     ...commonProps(),
   ])
 }
 
-function bookProps(book: AddressBook): PropMap {
-  const entries: [QName, string][] = [
-    [q(DAV, 'resourcetype'), '<d:collection/><card:addressbook/>'],
-    [q(DAV, 'displayname'), esc(book.name)],
-    [q(DAV, 'supported-report-set'), REPORTS],
+function collectionProps(collection: DavCollection): PropMap {
+  return props([
+    ...collection.props(),
     [q(DAV, 'sync-token'), SYNC_TOKEN_PREFIX + currentToken()],
-    [q(CS, 'getctag'), esc(collectionTag(book))],
-    [q(CARD, 'supported-address-data'), '<card:address-data-type content-type="text/vcard" version="3.0"/>'],
-    [q(CARD, 'max-resource-size'), String(MAX_CARD_BYTES)],
     ...commonProps(),
-  ]
-  if (book.description) entries.push([q(CARD, 'addressbook-description'), esc(book.description)])
-  return props(entries)
+  ])
 }
 
-function cardProps(member: Member, addressData?: { only: string[] }): PropMap {
-  const entries: [QName, string][] = [
+/** `data` is the request's address-data / calendar-data element, when the content itself was asked for */
+function memberProps(collection: DavCollection, member: Member, data?: XmlElement): PropMap {
+  const entries: PropEntry[] = [
     [q(DAV, 'resourcetype'), ''],
     [q(DAV, 'getetag'), esc(`"${member.etag}"`)],
-    [q(DAV, 'getcontenttype'), 'text/vcard; charset=utf-8'],
+    [q(DAV, 'getcontenttype'), esc(collection.contentType(member))],
     [q(DAV, 'getcontentlength'), String(member.size)],
     [q(DAV, 'getlastmodified'), member.lastModified.toUTCString()],
     ...commonProps(),
   ]
-  if (addressData) {
-    const data = addressData.only.length > 0 ? selectProperties(member.data(), addressData.only) : member.data()
-    entries.push([q(CARD, 'address-data'), esc(data)])
-  }
+  if (data) entries.push([collection.dataProp, esc(collection.select(member.data(), data))])
   return props(entries)
 }
 
 /** What a PROPFIND or REPORT asked to be returned */
 type PropRequest =
   | { type: 'allprop' | 'propname' }
-  | { type: 'prop'; names: QName[]; addressData?: { only: string[] } }
+  | { type: 'prop'; names: QName[]; elements: XmlElement[] }
 
 function readPropRequest(root: XmlElement | null): PropRequest {
   if (!root) return { type: 'allprop' }
@@ -231,16 +224,14 @@ function readPropRequest(root: XmlElement | null): PropRequest {
 
   const prop = child(root, DAV, 'prop')
   if (!prop) return { type: 'allprop' }
-
   const requested = elements(prop)
-  const addressData = requested.find(el => is(el, CARD, 'address-data'))
-  return {
-    type: 'prop',
-    names: requested.map(qname),
-    addressData: addressData && {
-      only: children(addressData, CARD, 'prop').map(el => el.getAttribute('name') ?? '').filter(Boolean),
-    },
-  }
+  return { type: 'prop', names: requested.map(qname), elements: requested }
+}
+
+/** The element asking for a member's content (address-data / calendar-data), if the request has one */
+function dataRequest(collection: DavCollection, request: PropRequest): XmlElement | undefined {
+  if (request.type !== 'prop') return undefined
+  return request.elements.find(el => is(el, collection.dataProp.ns, collection.dataProp.local))
 }
 
 function propResponse(path: string, available: PropMap, request: PropRequest): string {
@@ -307,6 +298,10 @@ function preconditionFails(c: Context, current: Member | null): boolean {
 // Methods
 // ---------------------------------------------------------------------------
 
+function failureResponse(error: DavFailure): Response {
+  return error.condition ? davError(error.status, error.condition) : plain(error.status, error.message)
+}
+
 async function propfind(c: Context, target: Target): Promise<Response> {
   const depth = c.req.header('Depth') ?? 'infinity'
   if (depth !== '0' && depth !== '1') return davError(403, '<d:propfind-finite-depth/>')
@@ -322,83 +317,35 @@ async function propfind(c: Context, target: Target): Promise<Response> {
       parts.push(propResponse(ROOT, rootProps(), request))
       if (deep) {
         parts.push(propResponse(PRINCIPAL, principalProps(), request))
-        parts.push(propResponse(HOME, homeProps(), request))
+        for (const home of Object.values(HOMES)) parts.push(propResponse(home.href, homeProps(home), request))
       }
       break
     case 'principal':
       parts.push(propResponse(PRINCIPAL, principalProps(), request))
       break
     case 'home':
-      parts.push(propResponse(HOME, homeProps(), request))
-      if (deep) for (const book of listBooks()) parts.push(propResponse(bookHref(book), bookProps(book), request))
+      parts.push(propResponse(target.home.href, homeProps(target.home), request))
+      if (deep) {
+        for (const collection of target.home.collections()) parts.push(propResponse(collection.href, collectionProps(collection), request))
+      }
       break
-    case 'book': {
-      const book = target.book
-      if (!book) return plain(404, 'No such address book')
-      parts.push(propResponse(bookHref(book), bookProps(book), request))
-      if (deep) for (const member of listMembers(book)) parts.push(propResponse(cardHref(book, member.resource), cardProps(member), request))
+    case 'collection': {
+      const collection = target.collection
+      if (!collection) return plain(404, 'No such collection')
+      parts.push(propResponse(collection.href, collectionProps(collection), request))
+      if (deep) {
+        for (const member of collection.list()) parts.push(propResponse(memberHref(collection, member.resource), memberProps(collection, member), request))
+      }
       break
     }
-    case 'card': {
-      const member = target.book && getMember(target.book, target.resource)
-      if (!member) return plain(404, 'No such card')
-      parts.push(propResponse(cardHref(target.book!, member.resource), cardProps(member), request))
+    case 'member': {
+      const member = target.collection?.get(target.resource)
+      if (!member) return plain(404, 'Not found')
+      parts.push(propResponse(memberHref(target.collection!, member.resource), memberProps(target.collection!, member), request))
       break
     }
   }
   return multistatus(parts)
-}
-
-function textMatches(condition: XmlElement, value: string): boolean {
-  const needle = (condition.textContent ?? '').toLowerCase()
-  const haystack = value.toLowerCase()
-  let result: boolean
-  switch (condition.getAttribute('match-type') ?? 'contains') {
-    case 'equals': result = haystack === needle; break
-    case 'starts-with': result = haystack.startsWith(needle); break
-    case 'ends-with': result = haystack.endsWith(needle); break
-    default: result = haystack.includes(needle)
-  }
-  return condition.getAttribute('negate-condition') === 'yes' ? !result : result
-}
-
-function propFilterMatches(filter: XmlElement, properties: VCardProperty[]): boolean {
-  const name = (filter.getAttribute('name') ?? '').toUpperCase()
-  const instances = properties.filter(p => p.name === name)
-  if (child(filter, CARD, 'is-not-defined')) return instances.length === 0
-
-  const conditions = elements(filter).filter(el => is(el, CARD, 'text-match') || is(el, CARD, 'param-filter'))
-  if (conditions.length === 0) return instances.length > 0
-
-  const all = filter.getAttribute('test') === 'allof'
-  return instances.some(instance => {
-    const results = conditions.map(condition => {
-      if (is(condition, CARD, 'text-match')) return textMatches(condition, unescapeText(instance.value))
-
-      const values = instance.params[(condition.getAttribute('name') ?? '').toUpperCase()]
-      if (child(condition, CARD, 'is-not-defined')) return !values
-      const match = child(condition, CARD, 'text-match')
-      if (!match) return !!values
-      return (values ?? []).some(value => textMatches(match, value))
-    })
-    return all ? results.every(Boolean) : results.some(Boolean)
-  })
-}
-
-function filterMatches(filter: XmlElement | null, vcard: string): boolean {
-  const propFilters = filter ? children(filter, CARD, 'prop-filter') : []
-  if (propFilters.length === 0) return true
-  const properties = parseVCard(vcard)
-  if (!properties) return false
-  const results = propFilters.map(propFilter => propFilterMatches(propFilter, properties))
-  return filter!.getAttribute('test') === 'allof' ? results.every(Boolean) : results.some(Boolean)
-}
-
-function readLimit(root: XmlElement, ns: string): number | undefined {
-  const limit = child(root, ns, 'limit')
-  const text = limit && child(limit, ns, 'nresults')?.textContent
-  const value = text ? parseInt(text, 10) : NaN
-  return Number.isFinite(value) && value > 0 ? value : undefined
 }
 
 const TOO_MANY = '<d:error><d:number-of-matches-within-limits/></d:error>'
@@ -406,13 +353,14 @@ const TOO_MANY = '<d:error><d:number-of-matches-within-limits/></d:error>'
 async function report(c: Context, target: Target): Promise<Response> {
   const root = await readXml(c)
   if (!root || root === 'invalid') return plain(400, 'Invalid REPORT body')
-  if (target.kind !== 'book') return davError(403, '<d:supported-report/>')
-  const book = target.book
-  if (!book) return plain(404, 'No such address book')
+  if (target.kind !== 'collection') return davError(403, '<d:supported-report/>')
+  const collection = target.collection
+  if (!collection) return plain(404, 'No such collection')
 
   const request = readPropRequest(root)
+  const data = dataRequest(collection, request)
   const respond = (member: Member) =>
-    propResponse(cardHref(book, member.resource), cardProps(member, request.type === 'prop' ? request.addressData : undefined), request)
+    propResponse(memberHref(collection, member.resource), memberProps(collection, member, data), request)
 
   if (is(root, DAV, 'sync-collection')) {
     const tokenText = (child(root, DAV, 'sync-token')?.textContent ?? '').trim()
@@ -423,17 +371,19 @@ async function report(c: Context, target: Target): Promise<Response> {
       since = parseInt(number, 10)
     }
 
-    const result = syncChanges(book, since, readLimit(root, DAV))
+    const limitEl = child(root, DAV, 'limit')
+    const limit = parseInt((limitEl && child(limitEl, DAV, 'nresults')?.textContent) || '', 10)
+    const result = collection.sync(since, Number.isFinite(limit) && limit > 0 ? limit : undefined)
     if (!result) return davError(403, '<d:valid-sync-token/>')
 
     const parts = result.changed.map(respond)
-    for (const resource of result.removed) parts.push(statusResponse(cardHref(book, resource), '404 Not Found'))
-    if (result.truncated) parts.push(statusResponse(bookHref(book), '507 Insufficient Storage', TOO_MANY))
+    for (const resource of result.removed) parts.push(statusResponse(memberHref(collection, resource), '404 Not Found'))
+    if (result.truncated) parts.push(statusResponse(collection.href, '507 Insufficient Storage', TOO_MANY))
     parts.push(`<d:sync-token>${SYNC_TOKEN_PREFIX}${result.token}</d:sync-token>`)
     return multistatus(parts)
   }
 
-  if (is(root, CARD, 'addressbook-multiget')) {
+  if (collection.isMultiget(root)) {
     const parts: string[] = []
     for (const el of children(root, DAV, 'href')) {
       const raw = (el.textContent ?? '').trim()
@@ -444,45 +394,44 @@ async function report(c: Context, target: Target): Promise<Response> {
         parts.push(statusResponse(raw, '404 Not Found'))
         continue
       }
+      // Only members of the collection the report was sent to
       const wanted = resolve(pathname)
-      const member = wanted?.kind === 'card' && wanted.book?.id === book.id ? getMember(book, wanted.resource) : null
+      const member = wanted?.kind === 'member' && wanted.collection?.href === collection.href ? collection.get(wanted.resource) : null
       parts.push(member ? respond(member) : statusResponse(pathname, '404 Not Found'))
     }
     return multistatus(parts)
   }
 
-  if (is(root, CARD, 'addressbook-query')) {
-    const filter = child(root, CARD, 'filter')
-    const limit = readLimit(root, CARD)
-    const parts: string[] = []
-    let truncated = false
-    for (const member of listMembers(book)) {
-      if (!filterMatches(filter, member.data())) continue
-      if (limit !== undefined && parts.length >= limit) {
-        truncated = true
-        break
-      }
-      parts.push(respond(member))
-    }
-    if (truncated) parts.push(statusResponse(bookHref(book), '507 Insufficient Storage', TOO_MANY))
-    return multistatus(parts)
-  }
+  const query = collection.query(root)
+  if (!query) return davError(403, '<d:supported-report/>')
 
-  return davError(403, '<d:supported-report/>')
+  const parts: string[] = []
+  let truncated = false
+  for (const member of collection.list()) {
+    if (!query.matches(member)) continue
+    if (query.limit !== undefined && parts.length >= query.limit) {
+      truncated = true
+      break
+    }
+    parts.push(respond(member))
+  }
+  if (truncated) parts.push(statusResponse(collection.href, '507 Insufficient Storage', TOO_MANY))
+  return multistatus(parts)
 }
 
 function get(c: Context, target: Target, head: boolean): Response {
-  if (target.kind !== 'card') {
-    if (target.kind === 'book' && !target.book) return plain(404, 'No such address book')
-    return plain(200, head ? '' : 'This is the MereMail CardDAV server. Point a CardDAV client at this address.\n')
+  if (target.kind !== 'member') {
+    if (target.kind === 'collection' && !target.collection) return plain(404, 'No such collection')
+    return plain(200, head ? '' : 'This is the MereMail DAV server. Point a CardDAV or CalDAV client at this address.\n')
   }
 
-  const member = target.book && getMember(target.book, target.resource)
-  if (!member) return plain(404, 'No such card')
+  const collection = target.collection
+  const member = collection?.get(target.resource)
+  if (!collection || !member) return plain(404, 'Not found')
 
   const headers = {
     ...DAV_HEADERS,
-    'Content-Type': 'text/vcard; charset=utf-8',
+    'Content-Type': collection.contentType(member),
     ETag: `"${member.etag}"`,
     'Last-Modified': member.lastModified.toUTCString(),
   }
@@ -496,117 +445,94 @@ function get(c: Context, target: Target, head: boolean): Response {
 }
 
 async function put(c: Context, target: Target): Promise<Response> {
-  if (target.kind !== 'card') return plain(405, 'Cards can only be stored inside an address book')
-  const book = target.book
-  if (!book) return plain(409, 'No such address book')
+  if (target.kind !== 'member') return plain(405, 'Things can only be stored inside an address book or calendar')
+  const collection = target.collection
+  if (!collection) return plain(409, 'No such collection')
   if (target.resource.length > 255) return plain(400, 'Name too long')
 
-  const tooLarge = () => davError(403, '<card:max-resource-size/>')
-  if (parseInt(c.req.header('Content-Length') ?? '0', 10) > MAX_CARD_BYTES) return tooLarge()
+  const tooLarge = () => davError(403, tag({ ns: collection.dataProp.ns, local: 'max-resource-size' }))
+  if (parseInt(c.req.header('Content-Length') ?? '0', 10) > collection.maxBytes) return tooLarge()
   const body = await c.req.text()
-  if (Buffer.byteLength(body) > MAX_CARD_BYTES) return tooLarge()
+  if (Buffer.byteLength(body) > collection.maxBytes) return tooLarge()
 
-  const current = getMember(book, target.resource)
+  const current = collection.get(target.resource)
   if (preconditionFails(c, current)) return plain(412, 'Precondition failed')
 
   try {
-    const { etag } = putCard(book, target.resource, body)
+    const etag = collection.put(target.resource, body)
     return new Response(null, { status: current ? 204 : 201, headers: { ...DAV_HEADERS, ETag: `"${etag}"` } })
   } catch (error) {
-    if (!(error instanceof CardError)) throw error
-    if (error.code === 'uid-conflict') {
-      return davError(409, `<card:no-uid-conflict>${href(cardHref(book, error.conflictingResource!))}</card:no-uid-conflict>`)
-    }
-    return davError(403, '<card:valid-address-data/>')
+    if (error instanceof DavFailure) return failureResponse(error)
+    throw error
   }
 }
 
 function remove(c: Context, target: Target): Response {
-  if (target.kind === 'book') {
-    if (!target.book) return plain(404, 'No such address book')
-    if (isFixedBook(target.book)) return plain(403, 'This address book cannot be deleted')
-    deleteBook(target.book)
+  try {
+    if (target.kind === 'collection') {
+      if (!target.collection) return plain(404, 'No such collection')
+      return target.collection.destroy() ? plain(204) : plain(403, 'This cannot be deleted')
+    }
+    if (target.kind !== 'member') return plain(403, 'Cannot be deleted')
+
+    const current = target.collection?.get(target.resource)
+    if (!current) return plain(404, 'Not found')
+    if (preconditionFails(c, current)) return plain(412, 'Precondition failed')
+    target.collection!.remove(target.resource)
     return plain(204)
+  } catch (error) {
+    if (error instanceof DavFailure) return failureResponse(error)
+    throw error
   }
-  if (target.kind !== 'card') return plain(403, 'Cannot be deleted')
-
-  const current = target.book && getMember(target.book, target.resource)
-  if (!current) return plain(404, 'No such card')
-  if (preconditionFails(c, current)) return plain(412, 'Precondition failed')
-  deleteMember(target.book!, target.resource)
-  return plain(204)
 }
 
-/** displayname and description out of a <prop> element; `unknown` lists anything else in it */
-function readBookProps(prop: XmlElement | null) {
-  const result: { name?: string; description?: string; types?: XmlElement; unknown: QName[] } = { unknown: [] }
-  for (const el of prop ? elements(prop) : []) {
-    if (is(el, DAV, 'displayname')) result.name = (el.textContent ?? '').trim()
-    else if (is(el, CARD, 'addressbook-description')) result.description = (el.textContent ?? '').trim()
-    else if (is(el, DAV, 'resourcetype')) result.types = el
-    else result.unknown.push(qname(el))
-  }
-  return result
-}
-
+/** MKCOL (RFC 5689) and MKCALENDAR: both carry the new collection's properties in <set><prop> */
 async function mkcol(c: Context, target: Target): Promise<Response> {
-  if (target.kind !== 'book') return plain(403, 'Address books can only be created in the address book home')
-  if (target.book) return plain(405, 'Already exists')
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(target.slug)) return plain(403, 'Unsupported address book name')
+  if (target.kind !== 'collection') return plain(403, 'Collections can only be created in an address book or calendar home')
+  if (target.collection) return plain(405, 'Already exists')
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(target.slug)) return plain(403, 'Unsupported name')
 
   const root = await readXml(c)
-  if (root === 'invalid') return plain(400, 'Invalid MKCOL body')
+  if (root === 'invalid') return plain(400, 'Invalid body')
   const set = root && child(root, DAV, 'set')
-  const wanted = readBookProps(set ? child(set, DAV, 'prop') : null)
-  if (wanted.types && !child(wanted.types, CARD, 'addressbook')) {
-    return davError(403, '<d:valid-resourcetype/>')
-  }
 
-  createBook(target.slug, wanted.name || target.slug, wanted.description || null)
-  return plain(201)
+  try {
+    target.home.create(target.slug, set ? child(set, DAV, 'prop') : null)
+    return plain(201)
+  } catch (error) {
+    if (error instanceof DavFailure) return failureResponse(error)
+    throw error
+  }
 }
 
 async function proppatch(c: Context, target: Target): Promise<Response> {
-  if (target.kind === 'book' && !target.book) return plain(404, 'No such address book')
+  if (target.kind === 'collection' && !target.collection) return plain(404, 'No such collection')
   const root = await readXml(c)
   if (!root || root === 'invalid' || !is(root, DAV, 'propertyupdate')) return plain(400, 'Invalid PROPPATCH body')
 
-  const changes: { name?: string; description?: string | null } = {}
-  const accepted: QName[] = []
-  const refused: QName[] = []
-
+  const changes: PropChange[] = []
   for (const instruction of elements(root)) {
     const removing = is(instruction, DAV, 'remove')
     if (!removing && !is(instruction, DAV, 'set')) continue
-    const wanted = readBookProps(child(instruction, DAV, 'prop'))
-    refused.push(...wanted.unknown)
-    if (wanted.types) refused.push(q(DAV, 'resourcetype'))
-
-    if (wanted.name !== undefined) {
-      // An address book must keep a name
-      if (removing || !wanted.name) refused.push(q(DAV, 'displayname'))
-      else {
-        changes.name = wanted.name
-        accepted.push(q(DAV, 'displayname'))
-      }
-    }
-    if (wanted.description !== undefined) {
-      changes.description = removing ? null : wanted.description || null
-      accepted.push(q(CARD, 'addressbook-description'))
-    }
+    const prop = child(instruction, DAV, 'prop')
+    for (const element of prop ? elements(prop) : []) changes.push({ name: qname(element), element, remove: removing })
   }
+
+  // Only collections have properties that can be changed
+  const outcome = target.kind === 'collection'
+    ? target.collection!.proppatch(changes)
+    : { accepted: [], refused: changes.map(change => change.name), apply: () => {} }
 
   const path = new URL(c.req.url).pathname
   const propstat = (names: QName[], status: string) =>
     names.length ? `<d:propstat><d:prop>${names.map(n => tag(n)).join('')}</d:prop><d:status>HTTP/1.1 ${status}</d:status></d:propstat>` : ''
 
-  // All or nothing: only address books take changes, and only if every one is allowed
-  if (target.kind !== 'book' || refused.length > 0) {
-    return multistatus([`<d:response>${href(path)}${propstat(refused.length ? refused : accepted, '403 Forbidden')}${refused.length ? propstat(accepted, '424 Failed Dependency') : ''}</d:response>`])
+  // All or nothing
+  if (outcome.refused.length > 0) {
+    return multistatus([`<d:response>${href(path)}${propstat(outcome.refused, '403 Forbidden')}${propstat(outcome.accepted, '424 Failed Dependency')}</d:response>`])
   }
-
-  updateBook(target.book!, changes)
-  return multistatus([`<d:response>${href(path)}${propstat(accepted, '200 OK')}</d:response>`])
+  outcome.apply()
+  return multistatus([`<d:response>${href(path)}${propstat(outcome.accepted, '200 OK')}</d:response>`])
 }
 
 // ---------------------------------------------------------------------------
@@ -641,13 +567,14 @@ davRoutes.all('*', async (c) => {
     case 'HEAD': return get(c, target, true)
     case 'PUT': return put(c, target)
     case 'DELETE': return remove(c, target)
-    case 'MKCOL': return mkcol(c, target)
+    case 'MKCOL':
+    case 'MKCALENDAR': return mkcol(c, target)
     case 'PROPPATCH': return proppatch(c, target)
     default: return plain(405, 'Method not allowed')
   }
 })
 
-/** /.well-known/carddav (RFC 6764): where clients given only a host name start */
+/** /.well-known/carddav and /.well-known/caldav (RFC 6764): where clients given only a host name start */
 export function wellKnownRedirect(): Response {
   return new Response(null, { status: 301, headers: { Location: ROOT } })
 }

@@ -20,6 +20,10 @@ function compose() {
       <span class="nav-icon">👤</span>
       <span class="nav-label">Contacts</span>
     </RouterLink>
+    <RouterLink to="/calendar" class="nav-pill calendar">
+      <span class="nav-icon">📅</span>
+      <span class="nav-label">Calendar</span>
+    </RouterLink>
     <RouterLink to="/attachments" class="nav-pill attachments">
       <span class="nav-icon">📎</span>
       <span class="nav-label">Attachments</span>
@@ -84,6 +88,11 @@ function compose() {
   color: #0369a1;
 }
 
+.nav-pill.calendar {
+  background: #f3e8ff;
+  color: #7e22ce;
+}
+
 .nav-pill.attachments {
   background: #fef3c7;
   color: #b45309;
@@ -121,7 +130,8 @@ function compose() {
   font-weight: 600;
 }
 
-@media (max-width: 480px) {
+/* Six labelled pills need about 760px; below that they are icons only */
+@media (max-width: 760px) {
   .bottom-nav {
     gap: 8px;
     padding: 6px;

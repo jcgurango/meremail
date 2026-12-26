@@ -10,6 +10,7 @@ import {
   generateOutlookCalendarUrl,
   type IcsEvent,
 } from '../utils/ics'
+import type { EmailInvite } from '@meremail/shared/sync-types'
 import { getRules, addSenderToRule, type Rule } from '../utils/api'
 
 interface Participant {
@@ -42,6 +43,7 @@ interface Email {
   replyTo?: string | null
   messageId?: string | null
   references?: string[] | null
+  invite?: EmailInvite | null
 }
 
 const props = defineProps<{
@@ -53,6 +55,7 @@ const emit = defineEmits<{
   reply: [emailId: number, replyAll: boolean]
   forward: [emailId: number]
   delete: [emailId: number]
+  respond: [emailId: number, partstat: InviteAnswer]
 }>()
 
 const showQuoted = ref(false)
@@ -112,6 +115,53 @@ async function fetchIcsContent(attachment: Attachment) {
   } finally {
     icsLoading.value.delete(attachment.id)
   }
+}
+
+// An invitation is usually attached twice (inline for calendar apps, and as
+// a file), so each event is shown once
+function isRepeatedEvent(attachment: Attachment, event: IcsEvent): boolean {
+  if (!event.uid) return false
+  for (const earlier of icsAttachments.value) {
+    if (earlier.id === attachment.id) return false
+    if (icsEvents.value.get(earlier.id)?.some(e => e.uid === event.uid)) return true
+  }
+  return false
+}
+
+// The invitation the email carries, as worked out by the server
+type InviteAnswer = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED'
+const INVITE_ANSWERS: { value: InviteAnswer; label: string }[] = [
+  { value: 'ACCEPTED', label: 'Accept' },
+  { value: 'TENTATIVE', label: 'Maybe' },
+  { value: 'DECLINED', label: 'Decline' },
+]
+const REPLY_WORDS: Record<string, string> = {
+  ACCEPTED: 'accepted',
+  TENTATIVE: 'tentatively accepted',
+  DECLINED: 'declined',
+}
+
+const invite = computed(() => props.email.invite ?? null)
+const canAnswerInvite = computed(() => invite.value?.method === 'REQUEST' && !!invite.value.attendee)
+
+// What an attendee's reply, or the organiser's cancellation, says
+const inviteNotice = computed(() => {
+  const current = invite.value
+  if (current?.method === 'CANCEL') return 'The organiser cancelled this event.'
+  if (current?.method === 'REPLY' && current.reply) {
+    const word = REPLY_WORDS[current.reply.partstat]
+    return word ? `${current.reply.name || current.reply.email} ${word} this invitation.` : null
+  }
+  return null
+})
+
+// The server resolves time zones properly; the parser here does not
+function eventTime(event: IcsEvent): string {
+  const current = invite.value
+  if (current && current.uid === event.uid && current.start !== null && !current.allDay) {
+    return formatEventDateRange(new Date(current.start), current.end !== null ? new Date(current.end) : null)
+  }
+  return formatEventDateRange(event.startDate, event.endDate)
 }
 
 // Auto-fetch ICS content for detected attachments
@@ -496,12 +546,16 @@ function formatFileSize(bytes: number | null): string {
           Failed to load calendar event: {{ icsError.get(attachment.id) }}
         </div>
         <div v-else-if="icsEvents.get(attachment.id)?.length" class="ics-events">
-          <div v-for="(event, idx) in icsEvents.get(attachment.id)" :key="idx" class="ics-event-card">
+          <div
+            v-for="(event, idx) in icsEvents.get(attachment.id)?.filter(e => !isRepeatedEvent(attachment, e))"
+            :key="idx"
+            class="ics-event-card"
+          >
             <div class="ics-event-icon">📅</div>
             <div class="ics-event-details">
               <div class="ics-event-title">{{ event.summary || 'Untitled Event' }}</div>
               <div v-if="event.startDate" class="ics-event-time">
-                {{ formatEventDateRange(event.startDate, event.endDate) }}
+                {{ eventTime(event) }}
               </div>
               <div v-if="event.location" class="ics-event-location">
                 📍 {{ event.location }}
@@ -550,6 +604,26 @@ function formatFileSize(bytes: number | null): string {
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- Answering an invitation -->
+      <div v-if="canAnswerInvite && invite" class="invite-bar">
+        <span class="invite-question">
+          {{ invite.partstat === 'NEEDS-ACTION' ? 'Going?' : 'Your answer:' }}
+        </span>
+        <button
+          v-for="answer in INVITE_ANSWERS"
+          :key="answer.value"
+          class="invite-answer"
+          :class="{ chosen: invite.partstat === answer.value }"
+          :aria-pressed="invite.partstat === answer.value"
+          @click="invite.partstat !== answer.value && emit('respond', email.id, answer.value)"
+        >
+          {{ answer.label }}
+        </button>
+      </div>
+      <div v-else-if="inviteNotice" class="invite-bar">
+        <span class="invite-question">{{ inviteNotice }}</span>
       </div>
 
       <div v-if="email.attachments.length > 0" class="attachments">
@@ -934,6 +1008,42 @@ function formatFileSize(bytes: number | null): string {
 .attachment-size {
   color: #999;
   font-size: 11px;
+}
+
+.invite-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.invite-question {
+  font-size: 14px;
+  color: #666;
+  margin-right: 4px;
+}
+
+.invite-answer {
+  padding: 6px 16px;
+  background: #fff;
+  color: #374151;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.invite-answer:hover {
+  background: #f3f4f6;
+}
+
+.invite-answer.chosen {
+  background: #000;
+  border-color: #000;
+  color: #fff;
+  cursor: default;
 }
 
 /* ICS Calendar Event Styles */

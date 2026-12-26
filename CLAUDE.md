@@ -61,9 +61,11 @@ How it works is in the README; these are the rules to keep it working.
 - Drafts are only searched on the device. The server index covers emails only.
 - The query text is the whole search - folders, people, dates and sort order are operators in it - and it is the only search state in the URL (`?q=`). There are no separate filter controls.
 
-## CardDAV
+## CardDAV and CalDAV
 
-The server is in `packages/server/src/dav/`, mounted at `/dav` with HTTP Basic auth (`AUTH_USERNAME` with `DAV_PASSWORD`, else `AUTH_PASSWORD`). It is outside `/api` and does not use the session cookie.
+The server is in `packages/server/src/dav/`, mounted at `/dav` with HTTP Basic auth (`AUTH_USERNAME` with `DAV_PASSWORD`, else `AUTH_PASSWORD`). It is outside `/api` and does not use the session cookie. `routes.ts` is the WebDAV both protocols share; `carddav.ts` and `caldav.ts` implement the interfaces in `collection.ts` for address books and calendars.
+
+### Contacts
 
 - **A contacts row is one email address; a cards row is one vCard.** `contacts.card_id` says which card lists the address. All of that linking is in `store.ts` (`linkCard`, `releaseContact`); write cards through `putCard` / `deleteMember` so it stays right.
 - **"Email Contacts" is generated, not stored.** A contact with no card, that isn't an identity and isn't hidden, is served as `contact-<id>.vcf`. If a device edits one, the vCard is stored as a real card under that same name, which then stands in for the contact. `CONTACT_VISIBLE` in `store.ts` is the single definition of who appears.
@@ -72,7 +74,22 @@ The server is in `packages/server/src/dav/`, mounted at `/dav` with HTTP Basic a
 - Address book IDs 1 (Default) and 2 (Email Contacts) are fixed and referenced by number.
 - **Sync tokens are points in the same global sequence as the mail feed.** `cards` has rev triggers like the other synced tables (migration `0017_address_books.sql`); its tombstones carry `<address book id>/<resource>`. Cards are not part of the web client's feed.
 - Request bodies are parsed with a namespace-aware XML parser (clients choose their own prefixes); responses are built as strings in `routes.ts`. Anything with a DOCTYPE is refused.
-- Don't start the real server to try it out against a copy of the live database: startup maintenance would act on `data/`. Mount `davRoutes` on a bare Hono app instead, as `test/carddav.test.ts` does.
+
+### Calendars and scheduling
+
+- Calendar objects are stored as sent (`calendar-store.ts`); `first_start` / `last_end` are derived on write for time-range queries. All iCalendar parsing goes through `ical.ts` (ical.js). Calendar ID 1 is fixed: invitations from mail go into it.
+- **Scheduling is the server's job** (it advertises `calendar-auto-schedule`). `scheduling.ts` has the three entry points: `onClientChange` (a device changed an event: mail attendees or the organiser), `processInviteEmail` (mail arrived: update the calendar), `respondToInvite` (the `invite.respond` action from the mail view).
+- **Only `onClientChange` and `respondToInvite` ever queue mail.** Mail-driven changes and `.ics` imports store through `storeObject` directly and must stay silent, or imports and replies would mail people.
+- Outgoing messages go to `scheduling_outbox`, emptied by the send queue. They are not emails rows and don't appear in Sent.
+- Whether a change is worth telling attendees about is decided by `schedulingSignature`, which compares meaning, not text. Add a property there if attendees should hear about it.
+- Events that are over send nothing. Updates and cancellations are only accepted from the organiser (`fromOrganizer`), replies only from the attendee they name.
+- `emails.invite` / `invite_uid` summarise the scheduling message an email carries, for the mail view. `refreshInviteEmails` keeps the user's answer on those emails in step with the calendar. Only mail arriving through the running server is examined (`imap-idle.ts`), not the CLI imports.
+- The scheduling code is synchronous so it can run inside the transaction of the change that caused it. Keep it that way; only `processSchedulingOutbox` is async.
+- Tests that receive mail with attachments write files under the real `data/attachments/`: give them unique names and remove them (see `test/caldav.test.ts`).
+
+### Trying it out
+
+- Don't start the real server to try it out against a copy of the live database: startup maintenance would act on `data/`. Mount `davRoutes` on a bare Hono app instead, as `test/carddav.test.ts` does. That also keeps the send queue from running, so nothing in the outbox can be mailed.
 
 ## Still online-only
 

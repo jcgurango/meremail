@@ -1,3 +1,4 @@
+import { processInviteEmail } from '../dav/scheduling'
 import {
   createImapClient,
   toImportableEmail,
@@ -325,6 +326,16 @@ class ImapIdleService {
       // Convert and import
       const importable = toImportableEmail(fetched)
       const result = await importEmail(importable)
+
+      // A calendar invitation, reply or cancellation goes to the calendar too.
+      // The email is in either way, so a failure here doesn't fail the import.
+      if (result.imported && result.emailId) {
+        try {
+          processInviteEmail(result.emailId)
+        } catch (error) {
+          console.error(`[ImapIdle] Could not process the invitation in message UID ${message.uid}:`, error)
+        }
+      }
 
       return result.imported ? 'imported' : 'skipped'
     } catch (error) {

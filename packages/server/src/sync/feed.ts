@@ -4,6 +4,7 @@ import type {
   SyncContact,
   SyncThread,
   SyncEmail,
+  EmailInvite,
   SyncEmailMeta,
   SyncEmailRef,
   SyncParticipant,
@@ -183,6 +184,7 @@ interface EmailRow {
   sendAttempts: number | null
   lastSendError: string | null
   senderId: number
+  invite: string | null
 }
 
 function loadEmails(clause: string, params: unknown[] = []): SyncEmail[] {
@@ -192,7 +194,7 @@ function loadEmails(clause: string, params: unknown[] = []): SyncEmail[] {
       e.content_text AS contentText, e.content_html AS contentHtml, e.headers,
       e.sent_at AS sentAt, e.received_at AS receivedAt, ${EMAIL_DATE} AS date,
       e.read_at AS readAt, e.status, e.queued_at AS queuedAt, e.send_attempts AS sendAttempts,
-      e.last_send_error AS lastSendError, e.sender_id AS senderId
+      e.last_send_error AS lastSendError, e.sender_id AS senderId, e.invite
     FROM emails e
     JOIN email_threads t ON t.id = e.thread_id
     WHERE ${clause}
@@ -266,6 +268,7 @@ function loadEmails(clause: string, params: unknown[] = []): SyncEmail[] {
       sender,
       recipients: all.filter(p => p.role !== 'from'),
       attachments: attachments.get(r.id) || [],
+      invite: parseJson<EmailInvite | null>(r.invite, null),
     }
   })
 }

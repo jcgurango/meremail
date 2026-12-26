@@ -29,6 +29,8 @@ import type {
   SyncDraftRecipient,
 } from '@meremail/shared'
 
+import { respondToInvite, InviteError } from '../dav/scheduling'
+
 /**
  * Thrown when an action can never succeed (bad input, target gone).
  * The client drops the action instead of retrying it.
@@ -343,6 +345,16 @@ const handlers: Handlers = {
     // The action carries the final content, so it doesn't depend on an earlier save having arrived
     saveDraft(draft)
     sendDraft(draft.id, messageId)
+  },
+
+  'invite.respond': ({ emailId, partstat }) => {
+    try {
+      respondToInvite(emailId, partstat)
+    } catch (e) {
+      // An invitation that can't be answered never will be
+      if (e instanceof InviteError) throw new ActionRejected(e.message)
+      throw e
+    }
   },
 }
 

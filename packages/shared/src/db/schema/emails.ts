@@ -1,4 +1,5 @@
-import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core'
+import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core'
+import type { EmailInvite } from '../../types/sync'
 import { emailThreads } from './email-threads'
 
 // Email status: 'queued' for pending send, 'sent' for sent/received emails.
@@ -30,9 +31,15 @@ export const emails = sqliteTable('emails', {
   lastSendAttemptAt: integer('last_send_attempt_at', { mode: 'timestamp' }),
   // Trash timestamp - NULL = not trashed, timestamp = when trashed (for 30-day retention)
   trashedAt: integer('trashed_at', { mode: 'timestamp' }),
+  // A calendar invitation, reply or cancellation carried by this email.
+  // inviteUid is the event's UID, for finding every email about one event.
+  inviteUid: text('invite_uid'),
+  invite: text('invite', { mode: 'json' }).$type<EmailInvite>(),
   // Sync revisions - bumped by triggers (see sync migration).
   // rev covers the email itself; metaRev covers read state only, so marking
   // mail read doesn't resend bodies to clients.
   rev: integer('rev').notNull().default(0),
   metaRev: integer('meta_rev').notNull().default(0),
-})
+}, (table) => [
+  index('idx_emails_invite_uid').on(table.inviteUid),
+])

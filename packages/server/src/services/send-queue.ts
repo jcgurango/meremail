@@ -2,6 +2,7 @@ import { eq, and, or, isNull, lte, inArray, sql } from 'drizzle-orm'
 import { db, emails, emailContacts, contacts, attachments, emailThreads, drafts, resolveAttachmentPath } from '@meremail/shared'
 import { sendEmail, generateMessageId } from '@meremail/shared/services'
 import type { SendableEmail, EmailRecipient } from '@meremail/shared/services'
+import { processSchedulingOutbox } from '../dav/scheduling'
 
 // Retry intervals in milliseconds: 1m, 5m, 15m, 1h, 4h
 const RETRY_INTERVALS = [
@@ -481,6 +482,25 @@ export async function processQueuedEmails(): Promise<{ processed: number; errors
  * Start the background send queue processor
  * Runs every 30 seconds
  */
+let sendingInvitations = false
+
+/** Mail calendar invitations, replies and cancellations that are waiting */
+async function sendInvitations(): Promise<void> {
+  // A slow SMTP server must not make the next tick send the same messages again
+  if (sendingInvitations) return
+  sendingInvitations = true
+  try {
+    const result = await processSchedulingOutbox()
+    if (result.sent > 0 || result.errors > 0) {
+      console.log(`[SendQueue] Calendar messages - Sent: ${result.sent}, Errors: ${result.errors}`)
+    }
+  } catch (error) {
+    console.error('[SendQueue] Error sending calendar messages:', error)
+  } finally {
+    sendingInvitations = false
+  }
+}
+
 export function startSendQueueProcessor(): void {
   const INTERVAL = 30 * 1000 // 30 seconds
 
@@ -492,6 +512,7 @@ export function startSendQueueProcessor(): void {
       }
     })
     .catch(err => console.error('[SendQueue] Error in initial run:', err))
+  sendInvitations()
 
   // Then run on interval
   setInterval(async () => {
@@ -503,6 +524,7 @@ export function startSendQueueProcessor(): void {
     } catch (error) {
       console.error('[SendQueue] Error processing queue:', error)
     }
+    await sendInvitations()
   }, INTERVAL)
 
   console.log('[SendQueue] Background processor started (30s interval)')

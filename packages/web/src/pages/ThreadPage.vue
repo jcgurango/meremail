@@ -207,6 +207,10 @@ async function handleTrashThread() {
   goBackOr(router, returnTo)
 }
 
+async function handleInviteResponse(emailId: number, partstat: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED') {
+  await enqueue({ type: 'invite.respond', payload: { emailId, partstat } })
+}
+
 async function handleDeleteEmail(emailId: number) {
   if (!confirm('Delete this email?')) return
 
@@ -352,6 +356,7 @@ function goBack() {
                 @reply="handleReply"
                 @forward="handleForward"
                 @delete="handleDeleteEmail"
+                @respond="handleInviteResponse"
               />
             </template>
 

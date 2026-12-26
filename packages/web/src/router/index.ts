@@ -40,6 +40,11 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/pages/ContactsPage.vue'),
   },
   {
+    path: '/calendar',
+    name: 'calendar',
+    component: () => import('@/pages/CalendarPage.vue'),
+  },
+  {
     path: '/thread/:id',
     name: 'thread',
     component: () => import('@/pages/ThreadPage.vue'),

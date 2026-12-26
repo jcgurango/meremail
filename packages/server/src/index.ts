@@ -17,6 +17,7 @@ import { rulesRoutes } from './routes/rules'
 import { syncRoutes, draftAttachmentsRoutes } from './routes/sync'
 import { authRoutes, requireAuth } from './routes/auth'
 import { addressBooksRoutes } from './routes/address-books'
+import { calendarsRoutes } from './routes/calendars'
 import { davRoutes, wellKnownRedirect } from './dav/routes'
 import { startSendQueueProcessor } from './services/send-queue'
 import { startDailyScheduler } from './services/daily-scheduler'
@@ -47,11 +48,13 @@ app.route('/api/search', searchRoutes)
 app.route('/api/folders', foldersRoutes)
 app.route('/api/rules', rulesRoutes)
 app.route('/api/address-books', addressBooksRoutes)
+app.route('/api/calendars', calendarsRoutes)
 app.route('/api', miscRoutes)
 
-// CardDAV for phones and desktop address books. It has its own (HTTP Basic)
+// CardDAV and CalDAV for phones and desktop apps. They have their own (HTTP Basic)
 // authentication, since those clients can't use the session cookie.
 app.all('/.well-known/carddav', () => wellKnownRedirect())
+app.all('/.well-known/caldav', () => wellKnownRedirect())
 app.route('/dav', davRoutes)
 
 // In production, serve the Vue app from packages/web/dist
