@@ -8,7 +8,7 @@
  * address book, where each one appears as a generated name + email card at
  * contact-<id>.vcf.
  */
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { eq } from 'drizzle-orm'
 import {
   db,
@@ -19,7 +19,7 @@ import {
   ADDRESS_BOOK_DEFAULT,
   ADDRESS_BOOK_EMAIL,
 } from '@meremail/shared'
-import { parseVCard, cardUid, cardName, cardEmails, contactVCard } from './vcard'
+import { parseVCard, cardUid, cardName, cardEmails, contactVCard, splitVCards, prepareImportedCard } from './vcard'
 
 export interface AddressBook {
   id: number
@@ -312,6 +312,48 @@ export function putCard(book: AddressBook, resource: string, vcard: string): { c
     linkCard(cardId, cardEmails(properties), fn)
     return { created: !existing, etag }
   })()
+}
+
+export interface ImportResult {
+  /** Cards found in the file */
+  total: number
+  added: number
+  updated: number
+  unchanged: number
+  /** Not valid vCards */
+  skipped: number
+}
+
+/**
+ * Add every card in a .vcf file to an address book. A card whose UID is
+ * already in the book replaces that card, so a file can be imported again
+ * without making duplicates.
+ */
+export function importCards(book: AddressBook, text: string): ImportResult {
+  const result: ImportResult = { total: 0, added: 0, updated: 0, unchanged: 0, skipped: 0 }
+  const byUid = sqlite.prepare('SELECT resource, etag FROM cards WHERE address_book_id = ? AND uid = ?')
+
+  sqlite.transaction(() => {
+    for (const raw of splitVCards(text)) {
+      result.total++
+      const card = prepareImportedCard(raw, hash)
+      const uid = card && cardUid(parseVCard(card)!)
+      if (!card || !uid) {
+        result.skipped++
+        continue
+      }
+
+      const existing = byUid.get(book.id, uid) as { resource: string; etag: string } | undefined
+      if (existing?.etag === hash(card)) {
+        result.unchanged++
+        continue
+      }
+      putCard(book, existing?.resource ?? `${randomUUID()}.vcf`, card)
+      if (existing) result.updated++
+      else result.added++
+    }
+  })()
+  return result
 }
 
 /** Remove a card. In Email Contacts this is remembered, so the contact doesn't reappear. */

@@ -77,6 +77,30 @@ export async function getAddressBooks(): Promise<AddressBooksResponse> {
   return res.json()
 }
 
+export interface ImportCardsResult {
+  total: number
+  added: number
+  updated: number
+  unchanged: number
+  skipped: number
+}
+
+/**
+ * POST /api/address-books/:id/import - add the cards in a .vcf file
+ */
+export async function importCards(addressBookId: number, file: File): Promise<ImportCardsResult> {
+  const res = await fetch(`/api/address-books/${addressBookId}/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/vcard' },
+    body: file,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Import failed')
+  // Imported cards rename mail contacts and add new ones
+  syncNow()
+  return data
+}
+
 /**
  * Search contacts held on this device
  */

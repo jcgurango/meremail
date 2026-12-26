@@ -212,3 +212,118 @@ export function selectProperties(text: string, names: string[]): string {
   const kept = properties.filter(p => wanted.has(p.name)).map(p => fold(p.line))
   return ['BEGIN:VCARD', ...kept, 'END:VCARD'].join('\r\n') + '\r\n'
 }
+
+// ---------------------------------------------------------------------------
+// Importing .vcf files
+// ---------------------------------------------------------------------------
+
+/** The cards in a .vcf file, which may hold any number of them */
+export function splitVCards(text: string): string[] {
+  return text.match(/^[ \t]*BEGIN:VCARD[\s\S]*?^[ \t]*END:VCARD[ \t]*$/gim) ?? []
+}
+
+function decodeQuotedPrintable(value: string, charset: string): string {
+  const bytes: number[] = []
+  for (let i = 0; i < value.length; i++) {
+    const hex = value[i] === '=' ? value.slice(i + 1, i + 3) : ''
+    if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+      bytes.push(parseInt(hex, 16))
+      i += 2
+    } else {
+      bytes.push(...Buffer.from(value[i]!, 'utf8'))
+    }
+  }
+  try {
+    return new TextDecoder(charset).decode(Uint8Array.from(bytes))
+  } catch {
+    return Buffer.from(bytes).toString('utf8')
+  }
+}
+
+// Properties whose value is not free text, so commas in it are left alone
+const NOT_TEXT = new Set(['CATEGORIES', 'NICKNAME', 'PHOTO', 'LOGO', 'SOUND', 'KEY', 'URL', 'GEO', 'TEL', 'EMAIL', 'REV', 'BDAY', 'TZ', 'UID'])
+
+/**
+ * A vCard 2.1 card (what Android's contacts app exports) as 3.0: quoted-printable
+ * text decoded, bare parameters named, commas escaped.
+ */
+function upgradeV21(physicalLines: string[]): string | null {
+  // Join continuation lines. 2.1 folds at existing whitespace, which is kept;
+  // quoted-printable values continue after a trailing "="
+  const lines: string[] = []
+  for (let i = 0; i < physicalLines.length; i++) {
+    let line = physicalLines[i]!
+    if (/^[ \t]/.test(line) && lines.length > 0) {
+      lines[lines.length - 1] += line
+      continue
+    }
+    const head = line.slice(0, line.indexOf(':') + 1).toUpperCase()
+    if (head.includes('QUOTED-PRINTABLE')) {
+      while (line.endsWith('=') && i + 1 < physicalLines.length) line = line.slice(0, -1) + physicalLines[++i]!
+    }
+    lines.push(line)
+  }
+
+  const output: string[] = []
+  for (const line of lines) {
+    const property = parseLine(line)
+    if (!property) return null
+    if (property.name === 'BEGIN' || property.name === 'END') {
+      output.push(`${property.name}:VCARD`)
+      continue
+    }
+    if (property.name === 'VERSION') {
+      output.push('VERSION:3.0')
+      continue
+    }
+
+    const encoding = [...(property.params.ENCODING ?? []), ...(property.params.TYPE ?? [])].map(v => v.toUpperCase())
+    const quotedPrintable = encoding.includes('QUOTED-PRINTABLE')
+    const base64 = encoding.includes('BASE64') || encoding.includes('B')
+
+    let value = property.value
+    if (quotedPrintable) {
+      value = decodeQuotedPrintable(value, property.params.CHARSET?.[0] ?? 'utf-8').replace(/\r?\n/g, '\\n')
+    }
+    if (base64) {
+      value = value.replace(/\s+/g, '')
+    } else if (!NOT_TEXT.has(property.name)) {
+      value = value.replace(/(^|[^\\]),/g, '$1\\,')
+    }
+
+    const params: string[] = []
+    for (const [name, values] of Object.entries(property.params)) {
+      if (name === 'ENCODING' || name === 'CHARSET') continue
+      const kept = values.filter(v => !['QUOTED-PRINTABLE', 'BASE64', '8BIT', '7BIT'].includes(v.toUpperCase()))
+      if (kept.length > 0) params.push(`${name}=${kept.map(v => (/[:;]/.test(v) ? `"${v}"` : v)).join(',')}`)
+    }
+    if (base64) params.push('ENCODING=b')
+
+    const name = (property.group ? `${property.group}.` : '') + property.name
+    output.push(fold([name, ...params].join(';') + ':' + value))
+  }
+  return output.join('\r\n') + '\r\n'
+}
+
+/**
+ * One card from an imported file, made fit to serve: CRLF line endings, 2.1
+ * upgraded to 3.0, and a UID if it had none (derived from the content, so
+ * importing the same file again finds the same card). Null if it isn't a vCard.
+ */
+export function prepareImportedCard(text: string, hashOf: (text: string) => string): string | null {
+  const physicalLines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim() !== '')
+  const isV21 = physicalLines.some(line => /^VERSION:\s*2\.1\s*$/i.test(line))
+  const card = isV21
+    ? upgradeV21(physicalLines.map(line => line.replace(/^[ \t]+(?=(BEGIN|END):VCARD)/i, '')))
+    : physicalLines.map(line => line.replace(/^[ \t]+(?=(BEGIN|END):VCARD)/i, '')).join('\r\n') + '\r\n'
+  if (!card) return null
+
+  const properties = parseVCard(card)
+  if (!properties) return null
+  if (cardUid(properties)) return card
+
+  const lines = card.split('\r\n')
+  const version = lines.findIndex(line => /^VERSION:/i.test(line))
+  lines.splice(version === -1 ? 1 : version + 1, 0, `UID:import-${hashOf(card)}`)
+  return lines.join('\r\n')
+}

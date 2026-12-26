@@ -67,7 +67,7 @@ The server is in `packages/server/src/dav/`, mounted at `/dav` with HTTP Basic a
 
 - **A contacts row is one email address; a cards row is one vCard.** `contacts.card_id` says which card lists the address. All of that linking is in `store.ts` (`linkCard`, `releaseContact`); write cards through `putCard` / `deleteMember` so it stays right.
 - **"Email Contacts" is generated, not stored.** A contact with no card, that isn't an identity and isn't hidden, is served as `contact-<id>.vcf`. If a device edits one, the vCard is stored as a real card under that same name, which then stands in for the contact. `CONTACT_VISIBLE` in `store.ts` is the single definition of who appears.
-- **Stored vCards are never rewritten.** They go back to devices byte for byte; the ETag is a hash of the text.
+- **Stored vCards are never rewritten.** They go back to devices byte for byte; the ETag is a hash of the text. The one place a card is altered is on the way in from a `.vcf` import (`prepareImportedCard`): line endings, vCard 2.1 to 3.0, and a content-derived UID if it had none.
 - Linking a card renames its contacts to the card's name and creates contacts for addresses mail hasn't seen. Identities (`is_me`) are never linked or renamed. A contact released by its card is deleted if mail never used it.
 - Address book IDs 1 (Default) and 2 (Email Contacts) are fixed and referenced by number.
 - **Sync tokens are points in the same global sequence as the mail feed.** `cards` has rev triggers like the other synced tables (migration `0017_address_books.sql`); its tombstones carry `<address book id>/<resource>`. Cards are not part of the web client's feed.

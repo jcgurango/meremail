@@ -2,8 +2,8 @@
 import { ref, onMounted, watch, computed } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { useOffline } from '@/composables/useOffline'
-import { setDefaultIdentity, getAddressBooks } from '@/utils/api'
-import type { AddressBooksResponse } from '@/utils/api'
+import { setDefaultIdentity, getAddressBooks, importCards } from '@/utils/api'
+import type { AddressBooksResponse, AddressBookInfo } from '@/utils/api'
 import MustBeOnline from '@/components/MustBeOnline.vue'
 
 const { isOnline } = useOffline()
@@ -58,6 +58,45 @@ async function loadAddressBooks() {
   } catch (e) {
     console.error('Failed to load address books:', e)
     addressBooksError.value = true
+  }
+}
+
+// Importing a .vcf file into an address book
+// Email Contacts fills itself from mail, so it takes no imports
+const EMAIL_CONTACTS_ID = 2
+const fileInput = ref<HTMLInputElement | null>(null)
+const importTarget = ref<AddressBookInfo | null>(null)
+const importingId = ref<number | null>(null)
+const importMessage = ref<{ bookId: number; text: string; failed: boolean } | null>(null)
+
+function chooseImportFile(book: AddressBookInfo) {
+  importTarget.value = book
+  fileInput.value?.click()
+}
+
+async function handleImportFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const book = importTarget.value
+  // Let the same file be chosen again
+  input.value = ''
+  if (!file || !book) return
+
+  importingId.value = book.id
+  importMessage.value = null
+  try {
+    const result = await importCards(book.id, file)
+    const count = (n: number, what: string) => `${n} ${what}`
+    const parts = [count(result.added, 'added')]
+    if (result.updated) parts.push(count(result.updated, 'updated'))
+    if (result.unchanged) parts.push(count(result.unchanged, 'already there'))
+    if (result.skipped) parts.push(count(result.skipped, 'could not be read'))
+    importMessage.value = { bookId: book.id, text: parts.join(', '), failed: false }
+    await loadAddressBooks()
+  } catch (e) {
+    importMessage.value = { bookId: book.id, text: e instanceof Error ? e.message : 'Import failed', failed: true }
+  } finally {
+    importingId.value = null
   }
 }
 
@@ -230,10 +269,33 @@ async function handleSetDefault(contact: Contact) {
             <div class="contact-info">
               <div class="contact-name">{{ book.name }}</div>
               <div v-if="book.description" class="contact-email">{{ book.description }}</div>
-              <div class="contact-meta">{{ book.cards }} card{{ book.cards !== 1 ? 's' : '' }}</div>
+              <div class="contact-meta">
+                {{ book.cards }} card{{ book.cards !== 1 ? 's' : '' }}
+                <span
+                  v-if="importMessage?.bookId === book.id"
+                  class="import-message"
+                  :class="{ failed: importMessage.failed }"
+                  role="status"
+                >&middot; {{ importMessage.text }}</span>
+              </div>
             </div>
+            <button
+              v-if="book.id !== EMAIL_CONTACTS_ID"
+              class="set-default-btn"
+              :disabled="importingId !== null"
+              @click="chooseImportFile(book)"
+            >
+              {{ importingId === book.id ? 'Importing...' : 'Import .vcf' }}
+            </button>
           </div>
         </div>
+        <input
+          ref="fileInput"
+          type="file"
+          accept=".vcf,.vcard,text/vcard,text/x-vcard"
+          class="file-input"
+          @change="handleImportFile"
+        />
 
         <p class="note">
           Email Contacts holds every address you have exchanged mail with. When a card in another
@@ -503,8 +565,25 @@ h1 {
   white-space: nowrap;
 }
 
-.set-default-btn:hover {
+.set-default-btn:hover:not(:disabled) {
   background: #e5e7eb;
+}
+
+.set-default-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.file-input {
+  display: none;
+}
+
+.import-message {
+  color: #166534;
+}
+
+.import-message.failed {
+  color: #b91c1c;
 }
 
 .load-more {

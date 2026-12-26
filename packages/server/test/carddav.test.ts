@@ -3,11 +3,13 @@ import { Hono } from 'hono'
 import { sqlite } from '@meremail/shared'
 import { setupDatabase, receive, ME } from './helpers'
 import { davRoutes } from '../src/dav/routes'
+import { addressBooksRoutes } from '../src/routes/address-books'
 import { changes as feedChanges } from '../src/sync/feed'
 import { parseVCard, cardEmails, cardName, contactVCard } from '../src/dav/vcard'
 
 const app = new Hono()
 app.route('/dav', davRoutes)
+app.route('/api/address-books', addressBooksRoutes)
 
 const DEFAULT = '/dav/addressbooks/default/'
 const EMAIL = '/dav/addressbooks/email-contacts/'
@@ -523,5 +525,75 @@ describe('address books', () => {
     expect((await dav('DELETE', DEFAULT)).status).toBe(403)
     expect((await dav('DELETE', EMAIL)).status).toBe(403)
     expect((await dav('MKCOL', '/dav/addressbooks/bad%20name/')).status).toBe(403)
+  })
+})
+
+describe('importing a .vcf file', () => {
+  async function importFile(bookId: number, body: string) {
+    const res = await app.request(`/api/address-books/${bookId}/import`, { method: 'POST', body, headers: { 'Content-Type': 'text/vcard' } })
+    return { status: res.status, body: await res.json() as Record<string, unknown> }
+  }
+
+  async function defaultCards(): Promise<string[]> {
+    const res = await report(DEFAULT, `<C:addressbook-query xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><prop><C:address-data/></prop></C:addressbook-query>`)
+    return responses(res.text).map(r => r.xml)
+  }
+
+  const file = [
+    vcard('import-1', 'Imported One', ['kim@example.com']).replace(/\r\n/g, '\n'),
+    'BEGIN:VCARD\nVERSION:3.0\nFN:No Uid\nTEL:+1 555 0199\nEND:VCARD',
+    'BEGIN:VCARD\nthis is not a card\nEND:VCARD',
+  ].join('\n\n')
+
+  it('adds each card, and finds them again on a second import', async () => {
+    await receive({ from: { email: 'kim@example.com', name: 'Kim' } })
+    const before = (await defaultCards()).length
+
+    const first = await importFile(1, file)
+    expect(first).toEqual({ status: 200, body: { total: 3, added: 2, updated: 0, unchanged: 0, skipped: 1 } })
+    expect(await defaultCards()).toHaveLength(before + 2)
+    expect(contact('kim@example.com')!.name).toBe('Imported One')
+    expect(await emailBookHrefs()).not.toContain(`${EMAIL}contact-${contact('kim@example.com')!.id}.vcf`)
+
+    const again = await importFile(1, file)
+    expect(again.body).toMatchObject({ added: 0, updated: 0, unchanged: 2 })
+
+    const changed = await importFile(1, file.replace('Imported One', 'Imported Won'))
+    expect(changed.body).toMatchObject({ added: 0, updated: 1, unchanged: 1 })
+    expect(await defaultCards()).toHaveLength(before + 2)
+
+    // Served with CRLF line endings and a UID, whatever the file had
+    const noUid = (await defaultCards()).find(xml => xml.includes('FN:No Uid'))!
+    expect(noUid).toMatch(/VERSION:3\.0\r\nUID:import-[0-9a-f]{40}\r\nFN:No Uid\r\n/)
+  })
+
+  it('upgrades vCard 2.1 as exported by Android', async () => {
+    const res = await importFile(1, [
+      'BEGIN:VCARD', 'VERSION:2.1',
+      'N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=4C=C3=B3=70=65=7A;=4D=61=72=C3=AD=61;;;',
+      'FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=4D=61=72=C3=AD=61=20=4C=C3=B3=70=65=7A=2C=20=\r\n=4A=72',
+      'TEL;CELL;PREF:+34 600 000 000',
+      'EMAIL;HOME:maria@example.es',
+      'NOTE;ENCODING=QUOTED-PRINTABLE:line one=0D=0Aline two',
+      'PHOTO;ENCODING=BASE64;JPEG:/9j/4AAQSkZJRgABAQ',
+      ' AAAQABAAD/2wBD', '',
+      'END:VCARD',
+    ].join('\r\n'))
+    expect(res.body).toMatchObject({ added: 1, skipped: 0 })
+
+    const card = (await defaultCards()).find(xml => xml.includes('maria@example.es'))!
+    expect(card).toContain('VERSION:3.0')
+    expect(card).toContain('N:López;María;;;')
+    expect(card).toContain('FN:María López\\, Jr')
+    expect(card).toContain('TEL;TYPE=CELL,PREF:+34 600 000 000')
+    expect(card).toContain('EMAIL;TYPE=HOME:maria@example.es')
+    expect(card).toContain('NOTE:line one\\nline two')
+    expect(card).toContain('PHOTO;TYPE=JPEG;ENCODING=b:/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD')
+    expect(contact('maria@example.es')!.name).toBe('María López, Jr')
+  })
+
+  it('says so when there is nothing to import', async () => {
+    expect((await importFile(1, 'name,email\nA,a@example.com')).status).toBe(400)
+    expect((await importFile(999, file)).status).toBe(404)
   })
 })

@@ -80,6 +80,8 @@ There are two address books to start with:
 
 The two are tied together. When a card lists an address, that address leaves Email Contacts, mail shows the name from the card, and any address on the card that mail hadn't seen yet can be picked when composing. Delete the card and the address goes back to Email Contacts. Your own identities are never listed or renamed.
 
+To bring existing contacts in, use **Import .vcf** next to an address book on that page. It takes the files Google Contacts, iCloud and Android's contacts app export (vCard 2.1, 3.0 or 4.0, any number of contacts per file). Importing the same file again updates the cards it added rather than duplicating them.
+
 More address books can be created, renamed and deleted from the app you sync with. Sync is incremental (WebDAV sync tokens), so a large address book is only downloaded once.
 
 Use HTTPS: CardDAV sends the password with every request. Set `DAV_PASSWORD` to give devices a password of their own instead of your web login.

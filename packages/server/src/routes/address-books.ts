@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { listBooks, countMembers, isFixedBook } from '../dav/store'
+import { listBooks, countMembers, isFixedBook, importCards } from '../dav/store'
 
 export const addressBooksRoutes = new Hono()
 
@@ -19,4 +19,21 @@ addressBooksRoutes.get('/', (c) => {
       isSystem: isFixedBook(book),
     })),
   })
+})
+
+const MAX_IMPORT_BYTES = 50 * 1024 * 1024
+
+// POST /api/address-books/:id/import - add the cards in a .vcf file (sent as the request body)
+addressBooksRoutes.post('/:id/import', async (c) => {
+  const book = listBooks().find(b => b.id === parseInt(c.req.param('id')))
+  if (!book) return c.json({ error: 'Address book not found' }, 404)
+
+  const tooLarge = () => c.json({ error: 'File is too large (50 MB at most)' }, 413)
+  if (parseInt(c.req.header('Content-Length') ?? '0', 10) > MAX_IMPORT_BYTES) return tooLarge()
+  const text = await c.req.text()
+  if (Buffer.byteLength(text) > MAX_IMPORT_BYTES) return tooLarge()
+
+  const result = importCards(book, text)
+  if (result.total === 0) return c.json({ error: 'No contacts found in that file' }, 400)
+  return c.json(result)
 })
