@@ -52,6 +52,31 @@ export async function setDefaultIdentity(contactId: number): Promise<void> {
   syncNow()
 }
 
+export interface AddressBookInfo {
+  id: number
+  name: string
+  description: string | null
+  path: string
+  cards: number
+  isSystem: boolean
+}
+
+export interface AddressBooksResponse {
+  path: string
+  username: string
+  separatePassword: boolean
+  addressBooks: AddressBookInfo[]
+}
+
+/**
+ * GET /api/address-books - CardDAV connection details and the address books served
+ */
+export async function getAddressBooks(): Promise<AddressBooksResponse> {
+  const res = await fetch('/api/address-books')
+  if (!res.ok) throw new Error('Failed to fetch address books')
+  return res.json()
+}
+
 /**
  * Search contacts held on this device
  */

@@ -19,6 +19,7 @@
   "dependencies": {
     "@hono/node-server": "^1.13.7",
     "@meremail/shared": "workspace:*",
+    "@xmldom/xmldom": "^0.9.12",
     "better-sqlite3": "^12.5.0",
     "dotenv": "^17.2.3",
     "drizzle-orm": "^0.45.0",

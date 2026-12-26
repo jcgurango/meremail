@@ -69,6 +69,21 @@ The web client keeps its own copy of your recent mail and works from that, so no
 
 Managing folders, rules and contacts still needs a connection.
 
+### Contact Sync (CardDAV)
+
+MereMail is also a CardDAV server, so your phone and computer can keep their contacts on it. Add a CardDAV account in an app such as DAVx5 with the server address (`https://your-host/dav/`, or just the host name), your username and your password. The Contacts page shows the details under **Address Books**.
+
+There are two address books to start with:
+
+- **Default** is yours to fill: full contact cards with phone numbers, addresses, photos and anything else your device stores.
+- **Email Contacts** lists every address you have exchanged mail with, as a name and an email address. It fills itself. Deleting an entry from a device removes it from this list for good; the mail stays.
+
+The two are tied together. When a card lists an address, that address leaves Email Contacts, mail shows the name from the card, and any address on the card that mail hadn't seen yet can be picked when composing. Delete the card and the address goes back to Email Contacts. Your own identities are never listed or renamed.
+
+More address books can be created, renamed and deleted from the app you sync with. Sync is incremental (WebDAV sync tokens), so a large address book is only downloaded once.
+
+Use HTTPS: CardDAV sends the password with every request. Set `DAV_PASSWORD` to give devices a password of their own instead of your web login.
+
 ### Privacy Features
 
 - External images proxied by default to prevent tracking
@@ -175,6 +190,8 @@ EML_BACKUP_ENABLED=true
 AUTH_USERNAME=admin
 AUTH_PASSWORD=changeme
 AUTH_COOKIE_SECRET=change-this-to-a-random-string
+# Password for CardDAV clients (optional; defaults to AUTH_PASSWORD)
+DAV_PASSWORD=
 ```
 
 ## CLI Commands
@@ -334,6 +351,7 @@ packages/
 │   └── src/
 │       ├── routes/       # API endpoints
 │       ├── sync/         # Change feed and action handlers for clients
+│       ├── dav/          # CardDAV server
 │       ├── utils/        # Server utilities
 │       ├── cli/          # CLI commands
 │       └── index.ts      # Server entry point
@@ -353,7 +371,8 @@ packages/
 - **Threads** group related emails by References/In-Reply-To headers
 - **Emails** have `readAt` timestamp (null = unread) for read tracking
 - **Drafts** are unsent messages, kept apart from emails and identified by a client-generated ID
-- **Contacts** are a simple address book of senders and recipients
+- **Contacts** are the email addresses mail knows about, one row each
+- **Cards** are vCards saved over CardDAV, grouped into address books. A card claims the contacts whose addresses it lists; contacts no card has claimed are served as the "Email Contacts" address book
 - **Rules** filter incoming emails with conditions and actions (first match wins)
 - **Trash** holds deleted items for 30 days before permanent deletion
 - **Sync** is a change feed: every change on the server gets the next number in a global sequence, and a client asks for everything after the last number it saw. Deletions leave tombstones. Triggers maintain all of this, so no code path can forget

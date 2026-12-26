@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer, primaryKey } from 'drizzle-orm/sqlite-core'
 import { emailThreads } from './email-threads'
 import { emails } from './emails'
+import { cards } from './address-books'
 
 export const contacts = sqliteTable('contacts', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -8,6 +9,11 @@ export const contacts = sqliteTable('contacts', {
   email: text('email').notNull().unique(),
   isMe: integer('is_me', { mode: 'boolean' }).notNull().default(false),
   isDefaultIdentity: integer('is_default_identity', { mode: 'boolean' }).notNull().default(false),
+  // The address book card that lists this address, if any. Contacts without
+  // one make up the "Email Contacts" address book.
+  cardId: integer('card_id').references(() => cards.id, { onDelete: 'set null' }),
+  // Removed from "Email Contacts" by a device. The row stays, since mail refers to it.
+  hiddenFromAddressBook: integer('hidden_from_address_book', { mode: 'boolean' }).notNull().default(false),
   // Sync revision - bumped by triggers on every change (see sync migration)
   rev: integer('rev').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),

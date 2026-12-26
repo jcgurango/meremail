@@ -27,6 +27,7 @@ Server tests run against a throwaway database per test file (`packages/server/te
 - Timestamp columns are **seconds** (drizzle `mode: 'timestamp'`). Always write them through drizzle with a `Date`. Raw SQL that writes milliseconds or ISO strings has caused real bugs here (retention compared seconds to ms; "mark all read" stored ISO text).
 - The sync protocol (`packages/shared/src/types/sync.ts`) uses **milliseconds**. Convert at the boundary, in `packages/server/src/sync/feed.ts`.
 - Folder IDs 1 (Inbox), 2 (Junk) and 3 (Trash) are fixed and referenced by number.
+- `emails.sender_id` and `drafts.sender_id` point at contacts without a foreign key, so check for them by hand before deleting a contact (`contactInUse` in `packages/server/src/dav/store.ts`).
 - Foreign keys are enforced (better-sqlite3 default). Delete through the services in `packages/shared/src/services/delete.ts` and `drafts.ts`, which remove dependents and files in the right order.
 - A forwarded email's attachment rows point at the same file as the original's. Never delete an attachment file without checking no other row uses it (`deleteAttachmentFiles` does this).
 - `receivedAt` is when the mailbox took delivery (IMAP INTERNALDATE, else the newest `Received` header, else the sent date) - never the import time. A bulk import is treated like a restore.
@@ -59,6 +60,19 @@ How it works is in the README; these are the rules to keep it working.
 - Snippets are cut from `content_text` in code (`searchSnippet`); the index stores no text.
 - Drafts are only searched on the device. The server index covers emails only.
 - The query text is the whole search - folders, people, dates and sort order are operators in it - and it is the only search state in the URL (`?q=`). There are no separate filter controls.
+
+## CardDAV
+
+The server is in `packages/server/src/dav/`, mounted at `/dav` with HTTP Basic auth (`AUTH_USERNAME` with `DAV_PASSWORD`, else `AUTH_PASSWORD`). It is outside `/api` and does not use the session cookie.
+
+- **A contacts row is one email address; a cards row is one vCard.** `contacts.card_id` says which card lists the address. All of that linking is in `store.ts` (`linkCard`, `releaseContact`); write cards through `putCard` / `deleteMember` so it stays right.
+- **"Email Contacts" is generated, not stored.** A contact with no card, that isn't an identity and isn't hidden, is served as `contact-<id>.vcf`. If a device edits one, the vCard is stored as a real card under that same name, which then stands in for the contact. `CONTACT_VISIBLE` in `store.ts` is the single definition of who appears.
+- **Stored vCards are never rewritten.** They go back to devices byte for byte; the ETag is a hash of the text.
+- Linking a card renames its contacts to the card's name and creates contacts for addresses mail hasn't seen. Identities (`is_me`) are never linked or renamed. A contact released by its card is deleted if mail never used it.
+- Address book IDs 1 (Default) and 2 (Email Contacts) are fixed and referenced by number.
+- **Sync tokens are points in the same global sequence as the mail feed.** `cards` has rev triggers like the other synced tables (migration `0017_address_books.sql`); its tombstones carry `<address book id>/<resource>`. Cards are not part of the web client's feed.
+- Request bodies are parsed with a namespace-aware XML parser (clients choose their own prefixes); responses are built as strings in `routes.ts`. Anything with a DOCTYPE is refused.
+- Don't start the real server to try it out against a copy of the live database: startup maintenance would act on `data/`. Mount `davRoutes` on a bare Hono app instead, as `test/carddav.test.ts` does.
 
 ## Still online-only
 

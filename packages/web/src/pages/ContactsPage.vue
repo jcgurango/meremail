@@ -2,7 +2,8 @@
 import { ref, onMounted, watch, computed } from 'vue'
 import { useRouter, useRoute, RouterLink } from 'vue-router'
 import { useOffline } from '@/composables/useOffline'
-import { setDefaultIdentity } from '@/utils/api'
+import { setDefaultIdentity, getAddressBooks } from '@/utils/api'
+import type { AddressBooksResponse } from '@/utils/api'
 import MustBeOnline from '@/components/MustBeOnline.vue'
 
 const { isOnline } = useOffline()
@@ -10,7 +11,7 @@ const { isOnline } = useOffline()
 const router = useRouter()
 const route = useRoute()
 
-type TabType = 'contacts' | 'identities'
+type TabType = 'contacts' | 'identities' | 'address-books'
 
 interface Contact {
   id: number
@@ -30,7 +31,7 @@ interface ApiResponse {
 // Derive active tab from URL query parameter
 const activeTab = computed<TabType>(() => {
   const tab = route.query.tab
-  return tab === 'identities' ? 'identities' : 'contacts'
+  return tab === 'identities' || tab === 'address-books' ? tab : 'contacts'
 })
 
 function setActiveTab(tab: TabType) {
@@ -45,15 +46,40 @@ const hasMore = ref(false)
 const loading = ref(false)
 const loadingMore = ref(false)
 
+// CardDAV connection details, shown on the Address Books tab
+const addressBooks = ref<AddressBooksResponse | null>(null)
+const addressBooksError = ref(false)
+const davUrl = computed(() => addressBooks.value ? window.location.origin + addressBooks.value.path : '')
+
+async function loadAddressBooks() {
+  addressBooksError.value = false
+  try {
+    addressBooks.value = await getAddressBooks()
+  } catch (e) {
+    console.error('Failed to load address books:', e)
+    addressBooksError.value = true
+  }
+}
+
+function loadTab() {
+  if (activeTab.value === 'address-books') {
+    loadAddressBooks()
+  } else {
+    loadContacts(true)
+  }
+}
+
 onMounted(() => {
   document.title = 'Contacts - MereMail'
-  loadContacts(true)
+  loadTab()
 })
 
 // Reload when tab changes (via URL)
 watch(activeTab, () => {
   searchQuery.value = ''
-  loadContacts(true)
+  contacts.value = []
+  hasMore.value = false
+  loadTab()
 })
 
 // Debounce search
@@ -171,9 +197,51 @@ async function handleSetDefault(contact: Contact) {
       >
         Identities
       </button>
+      <button
+        class="tab"
+        :class="{ active: activeTab === 'address-books' }"
+        @click="setActiveTab('address-books')"
+      >
+        Address Books
+      </button>
     </div>
 
     <MustBeOnline v-if="!isOnline" message="Contact management requires an internet connection" />
+
+    <div v-else-if="activeTab === 'address-books'" class="address-books">
+      <div v-if="addressBooksError" class="empty-state">Could not load address books</div>
+      <div v-else-if="!addressBooks" class="loading-state">Loading...</div>
+      <template v-else>
+        <p class="intro">
+          Sync contacts with your phone or computer over CardDAV. Add an account in a CardDAV app
+          (DAVx5 on Android, for example) with these details.
+        </p>
+        <dl class="connection">
+          <dt>Server</dt>
+          <dd><code>{{ davUrl }}</code></dd>
+          <dt>Username</dt>
+          <dd><code>{{ addressBooks.username }}</code></dd>
+          <dt>Password</dt>
+          <dd>{{ addressBooks.separatePassword ? 'The DAV_PASSWORD set on the server' : 'Your MereMail password' }}</dd>
+        </dl>
+
+        <div class="contacts-list">
+          <div v-for="book in addressBooks.addressBooks" :key="book.id" class="contact-card">
+            <div class="contact-info">
+              <div class="contact-name">{{ book.name }}</div>
+              <div v-if="book.description" class="contact-email">{{ book.description }}</div>
+              <div class="contact-meta">{{ book.cards }} card{{ book.cards !== 1 ? 's' : '' }}</div>
+            </div>
+          </div>
+        </div>
+
+        <p class="note">
+          Email Contacts holds every address you have exchanged mail with. When a card in another
+          address book lists one of those addresses, it leaves Email Contacts and mail shows the
+          name from the card. Address books are created and renamed from the app you sync with.
+        </p>
+      </template>
+    </div>
 
     <template v-else>
       <div class="search-box">
@@ -301,6 +369,46 @@ h1 {
 
 .search-box input:focus {
   border-color: #999;
+}
+
+.intro,
+.note {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #666;
+  margin: 0 0 16px 0;
+}
+
+.note {
+  margin-top: 16px;
+}
+
+.connection {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  margin: 0 0 20px 0;
+  padding: 16px;
+  background: #fafafa;
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.connection dt {
+  color: #666;
+}
+
+.connection dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.connection code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  user-select: all;
 }
 
 .empty-state,

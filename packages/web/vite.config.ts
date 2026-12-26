@@ -49,6 +49,9 @@ export default defineConfig({
         target: 'http://localhost:3000',
         changeOrigin: true,
       },
+      // CardDAV, so a device can be pointed at the dev server too
+      '/dav': 'http://localhost:3000',
+      '/.well-known': 'http://localhost:3000',
     },
   },
 })
